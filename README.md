@@ -3,6 +3,8 @@
 ERC-4626 vaults on Base Sepolia and Unichain Sepolia, orchestrated by **one Reactive contract on Lasna**.
 No keeper bot. The AI is woken by the Reactive contract and gated by the vault.
 
+**Live UI:** <https://ronin-live.vercel.app> (production, live mode) · **Addresses:** [`DEPLOYMENTS.md`](DEPLOYMENTS.md) · **Evidence:** [`ai-service/PROOF.md`](ai-service/PROOF.md) · **UI notes:** [`ui/README.md`](ui/README.md)
+
 ```
  origin chains                              Lasna (Reactive)                         origin chains
  ─────────────                              ────────────────                         ─────────────
@@ -102,7 +104,8 @@ pause set for the same reason (it can never lift an AI or admin pause).
 ## Live deployment (Base Sepolia + Unichain Sepolia + Reactive Lasna)
 
 Current build: **2026-11-22 deployment**. Addresses below are live; the full address map and every Phase B2
-evidence hash are in [`DEPLOYMENTS.md`](DEPLOYMENTS.md).
+evidence hash are in [`DEPLOYMENTS.md`](DEPLOYMENTS.md). The UI is deployed at
+<https://ronin-live.vercel.app> and reads these addresses in live mode.
 
 | Contract | Base Sepolia (84532) | Unichain Sepolia (1301) |
 |---|---|---|

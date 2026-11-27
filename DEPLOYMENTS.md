@@ -8,6 +8,9 @@ Deployed **2026-11-22** with Foundry 1.9.0 (solc 0.8.29, `evm_version = cancun`,
 
 This is the live build. The 2026-11-20 deployment below is retained as **PREVIOUS**.
 
+**Live UI:** <https://ronin-live.vercel.app> — Vercel project `ronin`, production build of `ui/` in live mode
+(`ronin.vercel.app` was already in use, so this deployment uses the alias `ronin-live.vercel.app`).
+
 The core transactions are recovered from `broadcast/`; the 16 Unichain pools and the external contracts are
 recovered from chain history. Address links open the address page; the deployment transaction hash links to the
 receipt on that chain.
