@@ -21,3 +21,6 @@ deploy-out/
 # OS noise
 .DS_Store
 ai-service/.proof-cache.json
+
+# Vercel local project link state
+.vercel/
