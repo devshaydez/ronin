@@ -1,9 +1,132 @@
-# Ronin: a keeperless, AI-gated, omnichain yield vault on Reactive
+# Ronin
+
+**Deposit once. It finds the best yield, protects your money across chains, and pays your bills from what it earns.**
+
+Put USDC in once. Ronin watches lending rates on two test networks and moves your money to the better pool when the
+difference is worth it. If a pool turns dangerous it pulls the money out, pauses deposits on every chain until the
+danger clears, and can pay a standing order (rent, a subscription) straight out of what the deposit earns.
+Your money stays in the vault contract on its own chain: no bot, keeper or admin can withdraw it for you.
+
+**Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) · **Demo video:** coming, added before submission · **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) · **Security:** [SECURITY.md](SECURITY.md) · **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) · **Verified contracts:** [DEPLOYMENTS.md#verification](DEPLOYMENTS.md#verification)
+
+## Why Reactive
+
+Reactive's 2026 outlook article, [*Reactive Network Utility: Looking forward to 2026*](https://blog.reactive.network/reactive-network-utility-looking-forward-to-2026),
+describes **Autonomous Yield Optimization** as yield strategies that stop being static: capital flows adapt as
+returns, risks and liquidity conditions evolve, without constant tuning or a keeper. Ronin is that build on the
+piece of it that is actually deployed: one Reactive contract on Lasna subscribes to rate and vault events on Base
+Sepolia and Unichain Sepolia, computes an EMA, deviation, spike and 0-10000 risk score on-chain in `react()`, asks
+an off-chain model only when the numbers warrant it, and then acts itself through callbacks — rebalance, pause, exit,
+or pay a standing order. The same contract pauses every other chain's vault when one chain trips its breaker, and
+heals the pause when the trigger clears. No keeper bot polls anything in that loop.
+
+## Judge's 3-minute path
+
+1. **Open the live app** — <https://ronin-live.vercel.app>. It runs in live mode and reads the deployed contracts.
+2. **See real movement on [/app/pools](https://ronin-live.vercel.app/app/pools)** — the *Money moved* panel lists
+   on-chain rebalances with receipt links (amount moved, destination pool, and the verdict that allowed it).
+3. **Open the Reviewer proof tab** — [/app/reviewer](https://ronin-live.vercel.app/app/reviewer) → *Proof*: six
+   receipts from the measured run (rebalance, retry, loop close, breaker trip, payout, cross-chain heal), the
+   latency breakdown, and the 683 s retry labelled as recovery.
+4. **Run the read-only check** — `npm install --prefix ai-service` once, then `npm run verify` from the repo root.
+   No private keys, no writes; every check prints PASS or FAIL against the live deployment. Today it reports
+   FAILs as well as PASSes, because the live RSC is in debt and idle: see *Honest limits*.
+5. **Read [`SECURITY.md`](SECURITY.md)** — actors, threat model with the test that proves each property, the single
+   admin key, and what is not audited.
+
+## Measured, not claimed
+
+From [`ai-service/PROOF.md`](ai-service/PROOF.md): the 2026-11-23 run against the live 2026-11-22 deployment. Every
+row is an on-chain receipt; nothing here is an estimate. Stage medians are the ten complete AI loops the app plots
+in the Reviewer proof tab.
+
+| Measured | Value | What it is |
+|---|---|---|
+| Reactive reaction | **2.0 s** median | rate event → request posted by the Reactive contract |
+| Request callback | **5.7 s** median | request posted → AI service receives it |
+| AI model call | **12.0 s** median | the off-chain inference hop |
+| Verdict to rebalance | **2.0 s** median | verdict posted → vault moves the funds |
+| End-to-end loop | **22 s** median, 26 s worst | origin tx → destination tx, AI included (10 loops) |
+| Standing-order payouts | **10 / 10 executed** | none skipped or expired; due → executed median 50 s, worst 102 s |
+| Omnichain breaker | trips, exits, pauses the other chain, then clears | receipts for all six steps in PROOF.md §2; both vaults unpaused |
+| Retry that heals | **683 s** | *recovery*, not latency: first callback hit a paused vault, an admin unpaused, the retry landed on attempt 2 of 3 |
+| Cost of the measured run | **3.8075081 lREACT** | above the 2.5 lREACT quote; the overrun is documented, not hidden |
+
+## Reactive infrastructure used
+
+| Reactive feature | How Ronin uses it |
+|---|---|
+| Event subscriptions on origin chains | Rate feeds (a mock pool, and the real Aave `ReserveDataUpdated` filtered to one reserve), vault `Rebalanced` / `EmergencyExit` / `PoolAdded`, registry `VerdictPosted`, `DecisionRequested` |
+| Stateful on-chain compute in `react()` | Per-pool EMA, deviation, spike and 0-10000 risk score; the request decision is made on-chain, not by the AI |
+| Callbacks as a trigger for off-chain work | Hop 1 calls `DecisionRequester` on the origin chain; the AI only ever answers a request the registry opened |
+| Callbacks back to the destination chain | Hop 2 calls the vault: rebalance, pause, unpause, emergency exit, execute a plan, push the omnichain signal |
+| Multi-chain subscriptions, one brain | Breaker or exit on any chain pauses every other chain's vault, and heals itself when the trigger clears |
+| Subscribing from inside `react()` | `vault.addPool()` emits `PoolAdded`; the contract subscribes to the new pool by itself, no owner call |
+| Subscribing to your own outputs | `Rebalanced` / `RebalanceSkipped` / `PlanExecuted` / `PlanSkipped` close the loop, measure request→rebalance time on-chain, and drive the ack/retry backoff |
+| `Cron100` subscription | Subscribed only while work exists (plans, pending retries, or the opt-in watchdog) and dropped when idle, so an idle contract burns nothing |
+| Reactive economy | Reserves and debt are read on every tick; `depositTo` tops the contract up before reserves run dry, because execution stops while debt > 0 |
+| `LogRecord.txHash`, `getCallbacks`, `rnk_getFilters` | `proof.js` joins origin tx → Reactive tx → destination tx; `ops.js` and the evidence run use Reactive MCP (`get_rc_health`, `trace_reactive_tx`, `decode_callback`) |
+
+What is **not** used, and why:
+
+| Not used | Why |
+|---|---|
+| `AbstractPausableReactive` | Not in `reactive-lib-omni` (it ships `base` and `interfaces` only); it exists only in the legacy repo and is incompatible with Omni. Ronin implements the same pattern itself: `disableFeed()` / `enableFeed()` unsubscribe and re-subscribe, and the vault pauses through callbacks |
+| Cron tiers other than `Cron100` | `Cron100` (~2 min) is enough for the payout cadence and the stale-data watchdog, and the subscription is dropped when idle. Finer ticks would only add cost |
+| More origin chains or destinations | Deployed on Base Sepolia, Unichain Sepolia and Lasna only. Every other chain is roadmap |
+| Wildcard subscriptions | Every subscription names one contract and one topic0, so reactions stay cheap and predictable. Broad filters would wake the contract for noise |
+| RSC-to-RSC chaining | One Reactive contract is the whole brain; there is no second RSC to chain to |
+| Reactive mainnet | Testnet only (Lasna). Mainnet is roadmap |
+
+## Honest limits
+
+- **Testnet only, unaudited.** No third party has reviewed the code, there is no bug bounty, and it holds no real
+  money. Base Sepolia USDC and the mock tokens have no value.
+- **Some of the data is mock.** All 16 Unichain Sepolia pools and the `MockUSDC` asset are mocks whose rates the
+  owner sets; on Base the vault has one controllable "stress" mock beside the real Aave V3 adapter, which can hold
+  the real Aave USDC reserve. The earlier 2026-11-20 build also added a runtime "Boost" mock. Mock pools are
+  labelled as demo data in the UI; they are demo levers, not a yield product.
+- **One admin address.** A single deployer key is `onlyAdmin` on the vaults and `onlyOwner` on the RSC: it can
+  `addPool`, unpause, unfreeze pools and change parameters (confidence, cooldown, move size, min gain, min period,
+  max skips, backoff). It cannot withdraw user funds (there is no withdraw-for-admin function) and cannot post
+  verdicts. A real deployment needs a multisig plus a timelock.
+- **No external audit.** The 103 Foundry tests are evidence of intended behaviour, not proof of safety.
+- **Funds never cross chains.** There is no bridge: Reactive coordinates (information in, instructions out), the
+  vaults stay local. A compromise of one chain cannot drain the other directly.
+- **The AI is a gate, not a custodian.** It can only post a verdict that answers an open request, and the vault
+  re-validates everything: action, confidence, age, single use, target pool, whitelist, max 50% of TVL per call,
+  cooldown and the profit gate. A leaked AI key cannot move funds on its own.
+- **`Rebalanced` does not record the from-pool.** The event carries the destination pool, moved amount and deployed
+  amount only, so the origin pool of a move is inferred from the preceding request and rate event rather than read
+  from the receipt.
+- **`npm run verify` is not all green on the live deployment (checked 2026-11-28).** It reports 4 failing checks:
+  the RSC owes **0.0287732 lREACT** (Omni marks it `IN_DEBT_BLOCKED`, so reactions are blocked) and no new
+  verdict or payout has been posted since the measured run. The checks are read-only and report real state; they
+  are not a claim that the system is currently funded. Refilling reserves is a `depositTo` away, but this build
+  leaves that to the operator.
+- **The cost-basis defect belonged to the retired build.** The 2026-11-20 deployment mis-accounted cost basis on
+  withdrawals; it is fixed in the source and in both live 2026-11-22 vaults (their verified source contains the
+  principal-only reduction), and the Phase B2 evidence used only `YIELD_THEN_PRINCIPAL` with no accrued yield, so
+  it is unaffected. Details in [`SECURITY.md`](SECURITY.md) and [`DEPLOYMENTS.md`](DEPLOYMENTS.md).
+
+## Roadmap
+
+- **Privacy.** Reactive has no privacy stack today, so Ronin does not pretend to have one: balances and moves are
+  public. Not attempted.
+- **Depeg guard from pool events.** Extend the breaker from utilisation spikes to stablecoin peg deviation, driven
+  by the same pool events the contract already subscribes to.
+- **More chains and destinations.** Additional origin chains and payout destinations, using the same per-chain
+  registration path.
+- **Pausable base contracts.** Adopt a functional omni pausable base if Reactive ships one that redeploys cleanly,
+  replacing the local `disableFeed` / `enableFeed` pattern.
+- **Mainnet.** Only after an audit, a multisig/timelock admin and a real yield venue on the destination chains.
+
+---
+
+# How it works
 
 ERC-4626 vaults on Base Sepolia and Unichain Sepolia, orchestrated by **one Reactive contract on Lasna**.
 No keeper bot. The AI is woken by the Reactive contract and gated by the vault.
-
-**Live UI:** <https://ronin-live.vercel.app> (production, live mode) · **Addresses:** [`DEPLOYMENTS.md`](DEPLOYMENTS.md) · **Evidence:** [`ai-service/PROOF.md`](ai-service/PROOF.md) · **UI notes:** [`ui/README.md`](ui/README.md)
 
 ```
  origin chains                              Lasna (Reactive)                         origin chains
