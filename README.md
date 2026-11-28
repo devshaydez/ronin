@@ -5,7 +5,9 @@
 Put USDC in once. Ronin watches lending rates on two test networks and moves your money to the better pool when the
 difference is worth it. If a pool turns dangerous it pulls the money out, pauses deposits on every chain until the
 danger clears, and can pay a standing order (rent, a subscription) straight out of what the deposit earns.
-Your money stays in the vault contract on its own chain: no bot, keeper or admin can withdraw it for you.
+Your deposit stays in the vault contract on its own chain, and only you can withdraw it. The AI service can only
+post verdicts, the vault's automated moves run only on callbacks from the Reactive contract, and the admin can add
+pools, unpause, unfreeze and change parameters, but has no way to withdraw user funds.
 
 **Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) · **Demo video:** coming, added before submission · **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) · **Security:** [SECURITY.md](SECURITY.md) · **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) · **Verified contracts:** [DEPLOYMENTS.md#verification](DEPLOYMENTS.md#verification)
 
@@ -29,8 +31,9 @@ heals the pause when the trigger clears. No keeper bot polls anything in that lo
    receipts from the measured run (rebalance, retry, loop close, breaker trip, payout, cross-chain heal), the
    latency breakdown, and the 683 s retry labelled as recovery.
 4. **Run the read-only check** — `npm install --prefix ai-service` once, then `npm run verify` from the repo root.
-   No private keys, no writes; every check prints PASS or FAIL against the live deployment. Today it reports
-   FAILs as well as PASSes, because the live RSC is in debt and idle: see *Honest limits*.
+   No private keys, no writes; every check prints PASS or FAIL against the live deployment. All six checks pass
+   on 2026-11-28: no debt, 0.94 lREACT of reserves, subscriptions healthy, feed and cron both off with no active
+   plans. It reports live state, so it goes red again if reserves run out.
 5. **Read [`SECURITY.md`](SECURITY.md)** — actors, threat model with the test that proves each property, the single
    admin key, and what is not audited.
 
@@ -99,11 +102,10 @@ What is **not** used, and why:
 - **`Rebalanced` does not record the from-pool.** The event carries the destination pool, moved amount and deployed
   amount only, so the origin pool of a move is inferred from the preceding request and rate event rather than read
   from the receipt.
-- **`npm run verify` is not all green on the live deployment (checked 2026-11-28).** It reports 4 failing checks:
-  the RSC owes **0.0287732 lREACT** (Omni marks it `IN_DEBT_BLOCKED`, so reactions are blocked) and no new
-  verdict or payout has been posted since the measured run. The checks are read-only and report real state; they
-  are not a claim that the system is currently funded. Refilling reserves is a `depositTo` away, but this build
-  leaves that to the operator.
+- **`npm run verify` reports live state, and it has been red before.** On 2026-11-28 the RSC owed **0.0287732
+  lREACT** and Omni marked it `IN_DEBT_BLOCKED`; a 1.03 lREACT `depositTo` cleared the debt and funded 1.0 lREACT of
+  reserves (0.94 left after the contract wound its cron down), the one open plan was cancelled, and all six checks
+  now pass. Reserves are still an operator top-up, not an endowment: the contract will go red again if it runs dry.
 - **The cost-basis defect belonged to the retired build.** The 2026-11-20 deployment mis-accounted cost basis on
   withdrawals; it is fixed in the source and in both live 2026-11-22 vaults (their verified source contains the
   principal-only reduction), and the Phase B2 evidence used only `YIELD_THEN_PRINCIPAL` with no accrued yield, so
