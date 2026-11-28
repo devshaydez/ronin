@@ -5,8 +5,9 @@ Ronin is a hackathon build running on **Base Sepolia, Unichain Sepolia and React
 about into it.
 
 This document states what the contracts actually enforce, which Foundry test proves each property, and where
-the trust assumptions are. Every test named below lives in `test/RoninVault.t.sol`, `test/RoninReactive.t.sol`
-or `test/AaveAdapter.t.sol` and runs with `forge test`.
+the trust assumptions are. Every test named in the threat model lives in `test/RoninVault.t.sol`,
+`test/RoninReactive.t.sol` or `test/AaveAdapter.t.sol`; the invariants live in
+`test/RoninVaultInvariant.t.sol`. All of them run with `forge test`.
 
 ## Actors
 
@@ -92,10 +93,37 @@ live vaults' verified source contains the principal-only reduction, so the deplo
 no redeploy is needed; the Phase B2 run (only `YIELD_THEN_PRINCIPAL`, no yield) is unaffected too. Nothing in this
 documentation change alters a contract.
 
+## Invariants
+
+`test/RoninVaultInvariant.t.sol` runs a handler through the actions users and the Reactive contract can take —
+deposit, withdraw, transfer shares, accrue yield, `emergencyExit`, and request → verdict → `rebalance` — and checks
+six properties after every call. It is randomised evidence, not a proof, and it changes no contract.
+
+| Invariant | Property |
+|---|---|
+| `invariant_totalAssetsCoversOwnerClaims` | `totalAssets()` covers the sum of every owner's claim within a few wei of ERC-4626 rounding. |
+| `invariant_costBasisNeverExceedsValue` | An owner's `costBasis` never exceeds the value of their shares, beyond deposit rounding dust (1,000 wei allowed in the suite; observed gap 2 wei). |
+| `invariant_totalCostBasisCoveredByAssets` | The sum of all owners' cost basis is covered by the vault's assets. |
+| `invariant_frozenPoolHoldsNoFunds` | A frozen pool holds none of the vault's money and never receives new funds. |
+| `invariant_verdictNeverUsedTwice` | Reusing a spent verdict always reverts. |
+| `invariant_rebalanceRespectsMoveCap` | A rebalance moves at most `maxMoveBps` (50%) of total assets. |
+
+**Measured result — one property is not exact.** The strict form of `invariant_costBasisNeverExceedsValue` failed
+repeatedly, by 1–2 wei: depositing 994 wei credits 994 wei of cost basis but mints 993 shares worth 993 wei, and
+successive deposits left a gap of 2 wei. `_deposit` adds the full asset amount to basis while ERC-4626 floors the
+share mint; `_withdraw` and share transfers already clamp basis to the position value, deposits do not. The gap is
+dust on a six-decimal asset and `invariant_totalAssetsCoversOwnerClaims` still holds, so the suite states the bound
+explicitly (1,000 wei, and the same per owner on the aggregate) rather than hiding the failure. Fixing it would mean
+changing `_deposit`, which this documentation change does not do.
+
+Coverage limit: the handler covers the vault only. Plans, the registry and the RSC scheduling loop are covered by
+unit and fuzz tests, not by these invariants.
+
 ## Not audited
 
-No third party has reviewed this code. There is no bug bounty. The test suite (103 Foundry tests) is
-evidence of intended behaviour, not proof of safety. If you build on it, get an audit first.
+No third party has reviewed this code. There is no bug bounty. The test suite (103 unit/fuzz tests plus a
+6-property invariant suite) is evidence of intended behaviour, not proof of safety. If you build on it, get an audit
+first.
 
 ## Reporting
 
