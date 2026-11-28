@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { LIVE } from '../lib/mode';
-import { fetchSourceLogs, type DecodedEvent } from '../lib/logs';
+import { fetchSourceLogs, snapshotNote, snapshotResult, type DecodedEvent } from '../lib/logs';
 import { SOURCES, type SourceKey } from '../lib/sources';
 
 const NOTE = 'Some history is unavailable right now. Showing what loaded; retrying automatically.';
+
+const newestFirst = (logs: DecodedEvent[]) => [...logs].sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
 
 /**
  * Reads contract events from the deployment block, chunked, cached in memory and in
@@ -11,9 +13,15 @@ const NOTE = 'Some history is unavailable right now. Showing what loaded; retryi
  * source only becomes an error when nothing at all loaded; otherwise `partial` is set.
  */
 export function useLogs(...keys: SourceKey[]) {
+  // The committed snapshot paints the first frame; the query then scans only the tail.
+  const builtHistory = LIVE ? keys.map((key) => snapshotResult(SOURCES[key])) : [];
+  const built = builtHistory.filter((result) => !!result);
+
   const query = useQuery({
     queryKey: ['chain-logs', keys.join(',')],
     enabled: LIVE && keys.length > 0,
+    initialData: built.length > 0 ? { logs: newestFirst(built.flatMap((result) => result.logs)), partial: false } : undefined,
+    initialDataUpdatedAt: 0,
     staleTime: 30_000,
     refetchInterval: LIVE ? 45_000 : false,
     retry: 1,
@@ -25,10 +33,7 @@ export function useLogs(...keys: SourceKey[]) {
         throw new Error(failures[0]?.reason instanceof Error ? failures[0].reason.message : 'No event source could be read.');
       }
       return {
-        logs: groups
-          .flatMap((group) => group.value.logs)
-          .sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0))
-          .reverse(),
+        logs: newestFirst(groups.flatMap((group) => group.value.logs)),
         partial: failures.length > 0 || groups.some((group) => group.value.partial),
       };
     },
@@ -44,7 +49,7 @@ export function useLogs(...keys: SourceKey[]) {
     loading: LIVE && query.isLoading,
     error: failed ? (query.error as Error).message : undefined,
     partial,
-    note: partial ? NOTE : undefined,
+    note: partial ? NOTE : logs.length > 0 ? snapshotNote(keys.map((key) => SOURCES[key].chainId)) : undefined,
     isLive: LIVE && query.isSuccess && !query.error,
     refresh: query.refetch,
   };

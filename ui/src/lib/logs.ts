@@ -1,6 +1,7 @@
 import { createPublicClient, http, parseEventLogs, type Abi, type Log, type PublicClient } from 'viem';
 import { baseSepolia, unichainSepolia } from 'viem/chains';
 import { BASE_RPC, LASNA_RPC, UNICHAIN_RPC } from './deployments';
+import snapshotJson from '../data/events-snapshot.json';
 
 export const lasnaChain = {
   id: 5318007,
@@ -75,6 +76,35 @@ interface CacheEntry {
   /** True when the scan reached the head of the chain, so only the tail is missing. */
   complete: boolean;
 }
+
+interface SnapshotLog {
+  address: string;
+  topics: string[];
+  data: string;
+  blockNumber: number;
+  transactionHash: string;
+  logIndex: number;
+  ts?: number | null;
+}
+
+interface SnapshotSource {
+  chainId: number;
+  address: string;
+  fromBlock: number;
+  headBlock: number;
+  logs: SnapshotLog[];
+}
+
+/**
+ * History built at build time by ui/scripts/snapshot-events.mjs and committed with the app.
+ * It is public chain data, so a cold load starts from it instead of re-reading millions of
+ * blocks from rate-limited public RPCs; only the blocks after its head are scanned live.
+ */
+const SNAPSHOT = snapshotJson as unknown as {
+  generatedAt: string;
+  chains: Record<string, { name: string; headBlock: number; blockSeconds: number }>;
+  sources: Record<string, SnapshotSource | undefined>;
+};
 
 /**
  * Public RPCs only. They disagree: Unichain's own node caps a range at 1,000 blocks,
@@ -238,15 +268,89 @@ function newestFirst(a: DecodedEvent, b: DecodedEvent) {
   return a.blockNumber === b.blockNumber ? b.logIndex - a.logIndex : Number(b.blockNumber - a.blockNumber);
 }
 
+/** Same event can arrive from the snapshot, an older cache and a live scan: keep one copy per log. */
+function mergeLogs(existing: DecodedEvent[], incoming: DecodedEvent[]) {
+  const byKey = new Map<string, DecodedEvent>();
+  for (const log of existing) byKey.set(log.key, log);
+  for (const log of incoming) byKey.set(log.key, log);
+  return [...byKey.values()].sort(newestFirst);
+}
+
+/** Decoding the snapshot is a one-off per source: pages re-render far more often than that. */
+const builtCache = new Map<string, CacheEntry | undefined>();
+
+/** Snapshot rows are already decoded by the same ABI, so they join the normal log list. */
+function snapshotEntry(source: LogSource): CacheEntry | undefined {
+  if (builtCache.has(source.key)) return builtCache.get(source.key);
+
+  const row = SNAPSHOT.sources[source.key];
+  if (!row) {
+    builtCache.set(source.key, undefined);
+    return undefined;
+  }
+  const chain = SNAPSHOT.chains[String(source.chainId)];
+  const blockSeconds = chain?.blockSeconds ?? BLOCK_SECONDS[source.chainId] ?? 2;
+  const anchor = Date.parse(SNAPSHOT.generatedAt);
+  const stamps = new Map(row.logs.map((log) => [`${log.transactionHash}-${log.logIndex}`, log.ts ?? undefined]));
+
+  const logs = decode(
+    source,
+    row.logs.map((log) => ({
+      address: log.address,
+      topics: log.topics,
+      data: log.data,
+      blockNumber: BigInt(log.blockNumber),
+      transactionHash: log.transactionHash,
+      logIndex: log.logIndex,
+      removed: false,
+    }) as unknown as Log),
+  ).map((log) => ({
+    ...log,
+    // Events without a stored timestamp are placed by their distance from the snapshot head.
+    ts: stamps.get(log.key) ?? (Number.isNaN(anchor) ? undefined : anchor - Number(BigInt(row.headBlock) - log.blockNumber) * blockSeconds * 1000),
+  }));
+
+  const entry: CacheEntry = { logs: logs.sort(newestFirst), lastBlock: BigInt(row.headBlock), complete: false };
+  builtCache.set(source.key, entry);
+  return entry;
+}
+
+/** Snapshot history for one source, or undefined when the snapshot does not cover it. */
+export function snapshotResult(source: LogSource): SourceResult | undefined {
+  const entry = snapshotEntry(source);
+  if (!entry || entry.logs.length === 0) return undefined;
+  return { logs: entry.logs, partial: false };
+}
+
+/** One small line saying how far the built-in history reaches, so live and prebuilt rows are never confused. */
+export function snapshotNote(chainIds: number[]): string | undefined {
+  const chains = [...new Set(chainIds)]
+    .map((id) => SNAPSHOT.chains[String(id)])
+    .filter((chain): chain is { name: string; headBlock: number; blockSeconds: number } => !!chain);
+  if (chains.length === 0) return undefined;
+
+  const at = new Date(SNAPSHOT.generatedAt);
+  const date = Number.isNaN(at.getTime())
+    ? undefined
+    : at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+  const block = (chain: { headBlock: number }) => chain.headBlock.toLocaleString('en-US');
+  const heads =
+    chains.length === 1
+      ? block(chains[0])
+      : chains.map((chain) => `${block(chain)} (${chain.name[0].toUpperCase()}${chain.name.slice(1)})`).join(', ');
+  return `History to block ${heads}${date ? ` on ${date}` : ''}, then live.`;
+}
+
 /**
  * One filtered history query on Blockscout. It serves the whole range in one call and gives
  * real block timestamps. A 429 is retried with backoff, then reported as a rate failure so
  * the caller can fall back to the RPCs instead of showing a red error.
  */
-async function scanExplorer(source: LogSource): Promise<DecodedEvent[]> {
+async function scanExplorer(source: LogSource, fromBlock: bigint = source.fromBlock): Promise<DecodedEvent[]> {
   const base = source.explorer;
   if (!base) throw new RpcFailure(`${source.key}: no explorer configured`, 'other');
-  const url = `${base}/api?module=logs&action=getLogs&address=${source.address}&fromBlock=${source.fromBlock}&toBlock=latest`;
+  const url = `${base}/api?module=logs&action=getLogs&address=${source.address}&fromBlock=${fromBlock}&toBlock=latest`;
 
   const response = await serialise(base, async () => {
     let last = { status: 0, text: '' };
@@ -269,19 +373,22 @@ async function scanExplorer(source: LogSource): Promise<DecodedEvent[]> {
     throw new RpcFailure('explorer returned a non-JSON answer', 'other');
   }
 
+  // An empty answer for a tail query must keep the history we already hold.
+  const kept = () => cache.get(source.key)?.logs ?? [];
+
   const result = json.result;
   if (!Array.isArray(result)) {
     const text = typeof result === 'string' ? result : json.message ?? '';
     if (/rate limit|too many requests/i.test(text)) throw new RpcFailure(text, 'rate');
-    if (/no (logs|records|result)|not found/i.test(text)) return [];
+    if (/no (logs|records|result)|not found/i.test(text)) return kept();
     throw new RpcFailure(`explorer: ${text || 'unexpected answer'}`, 'other');
   }
-  if (json.status !== '1' && result.length === 0) return [];
+  if (json.status !== '1' && result.length === 0) return kept();
 
   const rows = result as ExplorerLog[];
   const stamps = new Map(rows.map((row) => [`${row.transactionHash}-${Number(row.logIndex)}`, Number(row.timeStamp) * 1000]));
   const decoded = decode(source, rows.map(toLog)).map((log) => ({ ...log, ts: stamps.get(log.key) }));
-  const merged = decoded.sort(newestFirst);
+  const merged = mergeLogs(kept(), decoded);
   const head = await headBlock(source.chainId);
   cache.set(source.key, {
     logs: merged,
@@ -452,7 +559,10 @@ function loadStored(source: LogSource): CacheEntry | undefined {
 function freshest(source: LogSource): CacheEntry | undefined {
   const memory = cache.get(source.key);
   const stored = loadStored(source);
-  const cached = !stored ? memory : !memory ? stored : stored.lastBlock > memory.lastBlock ? stored : memory;
+  const built = snapshotEntry(source);
+  const cached = [memory, stored, built]
+    .filter((entry): entry is CacheEntry => !!entry)
+    .reduce<CacheEntry | undefined>((best, entry) => (!best || entry.lastBlock > best.lastBlock ? entry : best), undefined);
   if (cached) cache.set(source.key, cached);
   return cached;
 }
@@ -461,24 +571,25 @@ async function scanSource(source: LogSource): Promise<SourceResult> {
   const cached = freshest(source);
 
   if (cached) {
+    // With the snapshot (or a warm cache) only the missing tail is left, and one explorer
+    // call per source is cheaper and quieter than chunking that range over the public RPCs.
+    try {
+      const logs = await scanExplorer(source, cached.lastBlock + 1n);
+      return { logs, partial: false };
+    } catch {
+      // No explorer for this chain, or it is rate limited: read the tail over the RPCs.
+    }
+
     let tail: SourceResult | undefined;
     try {
       tail = await scanRpc(source, cached);
     } catch {
       tail = undefined;
     }
-    if (tail && !tail.partial) return tail;
-
-    // The RPCs could not finish the scan; the explorer may still serve the whole history.
-    try {
-      const logs = await scanExplorer(source);
-      return { logs, partial: false };
-    } catch {
-      return tail ?? { logs: cached.logs, partial: true };
-    }
+    return tail ?? { logs: cached.logs, partial: true };
   }
 
-  // A cold read: one Blockscout call beats hundreds of chunked RPC calls.
+  // A cold read with no build-time snapshot: one Blockscout call beats hundreds of RPC calls.
   try {
     const logs = await scanExplorer(source);
     return { logs, partial: false };
