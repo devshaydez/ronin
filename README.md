@@ -29,6 +29,24 @@ an off-chain model only when the numbers warrant it, and then acts itself throug
 or pay a standing order. The same contract pauses every other chain's vault when one chain trips its breaker, and
 heals the pause when the trigger clears. No keeper bot polls anything in that loop.
 
+## Beyond a basic Reactive rebalancer
+
+The simplest Reactive vault watches two rates, compares the gap to a threshold, and moves funds when it is wide
+enough. Ronin starts there and handles what that rule cannot.
+
+| What a threshold rule cannot handle | What goes wrong | What Ronin does |
+|---|---|---|
+| A rate spike that is noise or manipulated | The rule moves on a number nobody checked | The AI verdict is advisory; the vault re-validates confidence, age, single use, target pool, the 50% move cap, cooldown and the profit gate in `_consumeVerdict` / `rebalance` |
+| Stale or missing rate data | The rule keeps acting on an old rate | The opt-in stale-data watchdog pauses a chain after 15 min of silence and heals when data returns; a verdict older than 15 min is rejected |
+| A pool that becomes dangerous | Money stays in a failing pool | The omnichain breaker calls `emergencyExit` at utilisation ≥ 95%, freezes that pool, pauses every other chain's vault, and heals when utilisation drops; an admin must unfreeze the pool |
+| A callback that fails or is never confirmed | The action silently does nothing | Every ACT rebalance and payout is tracked until its ack; after `retryAfter` it retries, at most 3 attempts, then emits `ActionStuck`, stops retrying, and a stuck plan is deactivated |
+| A decision loop that spams requests or burns the reserve | The AI is asked repeatedly and the budget drains | Per-pair backoff (600 s) and a 12-per-hour cap per chain; cron is subscribed only while `needCron()` is true (a plan, an unacked action, the watchdog, or a non-zero rescore interval, which is 0 here); `estimatedBurnPerHour()` returns 0 when idle |
+| Rebalancing with no use for the money | Better APY that nobody spends | Standing orders pay from yield (`YIELD_ONLY` or `YIELD_THEN_PRINCIPAL`) and track each owner's `costBasis` |
+| Proof | Claims without receipts | 10 measured loops (22 s median), 10/10 payouts, MCP `HEALTHY` at 39/39 subscriptions, published source for every deployed contract, and `npm run verify`'s six live checks |
+
+Ronin does not claim to have invented rate-based rebalancing. The contribution is making that loop safe, cost-aware
+and useful: the yield pays the bills.
+
 ## Judge's 3-minute path
 
 1. **Open the live app** — <https://ronin-live.vercel.app>. It runs in live mode and reads the deployed contracts.
