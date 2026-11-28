@@ -661,6 +661,51 @@ CHAIN_ID=1301  VAULT=$UNICHAIN_VAULT REQUESTER=$UNICHAIN_REQUESTER REGISTRY=$UNI
 
 On Lasna add `--legacy --gas-price 110000000000`: the node rejects a transaction whose gas cost is above 1 lREACT.
 
+## Run it from a fresh clone
+
+No wallet keys or secrets are needed, and nothing below writes to a chain.
+
+```bash
+git clone --recurse-submodules <repository-url> && cd ronin
+forge --version                  # must exist; if not, see the first item under Common failures
+forge build
+forge test                       # 104 tests, includes the invariant suite
+npm install --prefix ai-service
+npm run verify                   # read-only PASS/FAIL against the live deployment
+```
+
+`npm run verify` prints six checks. Each one reads live chain state, so it can fail for reasons that are not
+bugs in your checkout:
+
+| Check | What it reads | PASS means |
+|---|---|---|
+| RSC reserves / debt | the Lasna system contract for the Reactive contract | debt is 0 and reserves are above 0 |
+| Subscriptions | MCP `get_rc_health` | `HEALTHY` and every subscription active (39/39 on 2026-11-28) |
+| Last AI loop | the newest `LoopClosed` since deployment | an AI-gated loop was found; it prints its verdict, seconds and age |
+| Last AI verdict | the newest `VerdictPosted` on either registry | a verdict was found; it prints chain, id and action |
+| Last payout | the newest `PlanExecuted` on either vault | a standing-order payout was found |
+| RSC feed / cron / pending | `feedOn`, `cronOn`, `activePlans`, `pendingActions` | cron is not off while plans or actions are pending |
+
+The UI is a Vite app with Vercel functions in `ui/api`:
+
+```bash
+cd ui && npm install && npm run dev     # http://localhost:5173, UI only
+```
+
+`vite` does not serve `/api/*` (it returns the file's source), so the panels that call it stay empty locally. Use
+`vercel dev` from `ui/` after installing the Vercel CLI, or <https://ronin-live.vercel.app>, which serves those
+routes and reads the same live contracts.
+
+**Common failures**
+
+- **`forge: command not found`.** Install Foundry: `curl -L https://foundry.paradigm.xyz | bash`, then `foundryup`.
+- **`lib/...` is empty and the build cannot find imports.** The submodules were not cloned. Run
+  `git submodule update --init --recursive` in the repo root.
+- **RPC rate limits or `range too large`.** `verify.js` shrinks its block ranges and retries; if a public endpoint
+  still fails, set `BASE_SEPOLIA_RPC`, `UNICHAIN_SEPOLIA_RPC` and `LASNA_RPC` to your own URLs. No key is read.
+- **Verify output ages.** "Last AI loop ... N h ago" is computed when you run it, so N grows between runs;
+  that is not a failure. A red reserves check means the contract's reserve really is empty, not that time passed.
+
 ## Demo script (save every tx hash: origin, Reactive, destination)
 
 Set `PAYEE` to a second wallet before running section E.
