@@ -11,6 +11,13 @@ pools, unpause, unfreeze and change parameters, but has no way to withdraw user 
 
 **Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) · **Demo video:** coming, added before submission · **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) · **Security:** [SECURITY.md](SECURITY.md) · **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) · **Verified contracts:** [DEPLOYMENTS.md#verification](DEPLOYMENTS.md#verification)
 
+## The problem
+
+> "I want my yield to pay my bills without watching rates, moving funds or reacting to risk."
+
+One deposit, then Ronin watches the rates, moves the capital only when its own on-chain numbers say the move pays,
+pulls out before a spike becomes a loss, and pays a standing order out of what the deposit earns.
+
 ## Why Reactive
 
 Reactive's 2026 outlook article, [*Reactive Network Utility: Looking forward to 2026*](https://blog.reactive.network/reactive-network-utility-looking-forward-to-2026),
@@ -36,6 +43,179 @@ heals the pause when the trigger clears. No keeper bot polls anything in that lo
    plans. It reports live state, so it goes red again if reserves run out.
 5. **Read [`SECURITY.md`](SECURITY.md)** — actors, threat model with the test that proves each property, the single
    admin key, and what is not audited.
+
+## How each flow works
+
+The labels below are the contract and event names you will see on the explorers and in `ai-service/PROOF.md`.
+
+<details>
+<summary><b>(a) The AI-gated rebalance loop</b> — rate event to money moved</summary>
+
+```mermaid
+sequenceDiagram
+    participant P as Lending pool
+    participant R as RoninReactive (Lasna)
+    participant Q as DecisionRequester
+    participant AI as ai-service
+    participant G as AIVerdictRegistry
+    participant V as RoninVault
+    P->>R: RateUpdated → RateObserved
+    R->>R: EMA, deviation, spike, risk score; gap or spike? RequestGate
+    R->>Q: requestDecision callback
+    Q-->>AI: DecisionRequested
+    AI->>G: postVerdict (ACT)
+    G-->>R: VerdictPosted → VerdictSeen
+    R->>V: rebalance(verdictId, pool) callback
+    V->>V: proxy + RSC sender, pool live, cooldown, verdict fresh and unused, 50% cap, profit gate
+    V->>P: withdraw from lower-rate pools, deposit into target
+    V-->>R: Rebalanced or RebalanceSkipped
+    R->>R: LoopClosed (request → rebalance seconds)
+```
+
+The vault re-checks everything itself. A verdict that the vault refuses stays consumed and the RSC re-arms the
+request gate, so the AI is not asked the same question again just because the rate is still there.
+
+</details>
+
+<details>
+<summary><b>(b) The omnichain breaker and heal</b> — no AI in this path</summary>
+
+```mermaid
+sequenceDiagram
+    participant P as Pool with a spike
+    participant R as RoninReactive
+    participant V as RoninVault on that chain
+    participant O as Every other chain's vault
+    P->>R: RateUpdated (utilisation ≥ 9500 bps)
+    R->>V: emergencyExit(pool)
+    V->>V: freeze the pool, withdraw everything
+    V-->>R: EmergencyExit
+    R->>O: pauseByReactive(OMNI_BREAKER)
+    O-->>O: PausedByReactive
+    P->>R: RateUpdated (utilisation back down)
+    R->>O: unpauseByReactive(OMNI_BREAKER)
+    O-->>O: UnpausedByReactive
+```
+
+The exited pool stays **frozen** until an admin reviews it; the heal only lifts a pause the RSC set for the same
+reason, never an AI or admin pause.
+
+</details>
+
+<details>
+<summary><b>(c) The standing-order payout</b> — create once, cron pays</summary>
+
+```mermaid
+sequenceDiagram
+    participant U as Plan owner
+    participant V as RoninVault
+    participant R as RoninReactive
+    participant C as Cron100
+    U->>V: createPlan(payee, amount, period, count, mode)
+    V-->>R: PlanCreated
+    R->>R: mirror the plan, subscribe Cron100
+    C->>R: tick
+    R->>V: executePlan(id) callback
+    alt YIELD_ONLY and yield < amount
+        V-->>R: PlanSkipped (payment kept, period moves)
+    else enough to pay
+        V->>V: yield first, then principal if the mode allows
+        V-->>R: PlanExecuted (nextDue, remaining)
+    end
+    R->>R: ack clears in-flight; last payment, cancel or max skips ends the plan
+```
+
+`YIELD_ONLY` expires after `maxSkips` (12) consecutive empty periods; `YIELD_THEN_PRINCIPAL` consumes a payment on
+an unfunded period. Cron is dropped when no plan, retry or watchdog work is left.
+
+</details>
+
+## Testnet transactions
+
+Every hash below is copied from [`ai-service/PROOF.md`](ai-service/PROOF.md) and links to its explorer. Where PROOF
+does not record a hash, the gap is stated instead of filled in.
+
+<details>
+<summary><b>AI-gated rebalance — verdict 44, the retry that heals</b> (PROOF §4)</summary>
+
+1. `VerdictSeen 44` + `RebalanceRequested` (ACT, confidence 7000, target pool U), Lasna — [Reactscan](https://lasna.reactscan.net/tx/0x3361c4be7390f78f8092d4b20b0abb9791b7876a897683995c85f38c16250cca)
+2. First callback rejected by the paused vault — **no tx hash exists**; Lasna does not post callback results back.
+3. Admin `unpause()`, Unichain — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0x12b0575b35776d0d71a94dbef7c07f9e2ce77a127204aa341617ce8bd2c398be)
+4. Retry callback for verdict 44 (attempt 2), Lasna — [Reactscan](https://lasna.reactscan.net/tx/0x9e80c7d4e81944796819688f5404cb3dfd80f90231a9a69e903b5e5b3fceebfa)
+5. `Rebalanced(44, U, 498.762144 moved, 990.000000 deployed)`, Unichain — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0xa71bcca7a280c61258e0050226b3287bcfdf5d416aa2cef386ce602a32b54ece)
+6. `LoopClosed(1301, 44, 683 s)`, Lasna — [Reactscan](https://lasna.reactscan.net/tx/0x21032d303e9860d0b7c84e6a70aad5da9728766d3a81f78ed3a6c325a6a82dc1)
+
+The 683 s is recovery, not loop speed. The origin `RateUpdated` that started the request is not recorded for this
+verdict, so it is not linked here.
+
+</details>
+
+<details>
+<summary><b>Omnichain breaker and heal</b> (PROOF §2)</summary>
+
+1. Unichain pool U `setRate(2400, 9700)` — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0xfe66a1bb4d49350c74f0348159980a361166b800ad2cb10a8f30c6613934379b)
+2. `BreakerTripped(1301, U, 9700)`, Lasna — [Reactscan](https://lasna.reactscan.net/tx/0x691e0c939e31a06f040bf39dea366bc38151c2cbbbfe04422bf941734c3aea64)
+3. `EmergencyExit`, 500 USDC pulled, Unichain — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0x58b4999a16631e27b6daac5273f969d8f26e0ef282ae7c9725b0c112c7a02bf0)
+4. `ExitObserved` + `OmniPause(84532)`, Lasna — [Reactscan](https://lasna.reactscan.net/tx/0x3a006972dcbb0e90560c7c56faa89a187400a899975720f472ee227e64eb64bb)
+5. Base `PausedByReactive(OMNI_BREAKER)` — [Blockscout](https://base-sepolia.blockscout.com/tx/0x97e7dd3be8a95acc252efa5073d19a6669f30bce0b3e89e7e25f3abd400647e9)
+6. Unichain pool U `setRate(2400, 3500)` heal — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0x44845c46081d0570645982135035319c98240c98fb607fceb39e871720cf89d6)
+7. `BreakerCleared` + `OmniHeal(84532)`, Lasna — [Reactscan](https://lasna.reactscan.net/tx/0xc2a51d4270dcb3a43f5fc07dea609ff65d23a15bee31b7224477dd82a9b1ab56)
+8. Base `UnpausedByReactive(OMNI_BREAKER)` — [Blockscout](https://base-sepolia.blockscout.com/tx/0x1bcddab6b02b99651e4e719c40e9076ea5cc4f3da6bad99f8f629e5e6073a723)
+
+</details>
+
+<details>
+<summary><b>Standing order — YIELD_ONLY plan 1 and its three payouts</b> (PROOF §3)</summary>
+
+1. `PlanCreated` plan 1, 1 USDC every 120 s × 3, Unichain — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0x89ae2128313e1acf4fae478d42011516a1c9c89527d093f8297fb17efe5363f5)
+2. Payout 1, `fromYield 1.000000`, `fromPrincipal 0` — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0x05c46ec5504583cbf9e49d8b75ccccb533a5f0ecce6a40e6866c167bd5c17518)
+3. Payout 2 — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0xc6150baa76821bad294c4421edc4de4a47788a48853bdbe783111b708e76ad9f)
+4. Payout 3 — [Blockscout](https://unichain-sepolia.blockscout.com/tx/0x89de8df2c24342359cd7d7024988cbb2025646db351312f72d55a49065162570)
+
+The Lasna `PlanScheduled` / cron tick that fired these is not recorded with a hash in PROOF.md for this run, so it
+is not linked. The destination side is complete: all three payouts are on chain and `costBasis` stayed 1000.000000.
+
+</details>
+
+## Testing
+
+`forge test` runs **104 tests**: 103 unit and fuzz tests plus one invariant suite with six properties.
+
+| File | Tests | What it covers |
+|---|---|---|
+| `test/RoninVault.t.sol` | 41 | ERC-4626 accounting and cost basis, plan modes and expiry, verdict checks, pause/heal, breaker exit |
+| `test/RoninReactive.t.sol` | 55 | EMA/risk, request backoff and hourly cap, dynamic cron, acks/retries, Aave feed, confidence pre-check |
+| `test/AaveAdapter.t.sol` | 7 | adapter rate/utilisation reads and real Aave event filtering |
+| `test/RoninVaultInvariant.t.sol` | 6 invariants | the properties below, over random sequences of user and Reactive actions |
+
+```bash
+forge test                                             # everything
+forge test -vv                                         # with gas logs
+forge test --match-contract RoninVaultInvariantTest -vv # only the invariants
+```
+
+Three tests are `testFuzz_` and run at Foundry's default **256 runs** each. The invariant suite is configured
+inline in the test file: **48 runs × 40 calls** (1,920 handler calls per run), with reverts allowed because the
+fuzzer may pick impossible inputs that the handler catches. The handler drives `deposit`, `withdraw`,
+`transfer`, yield accrual, `emergencyExit`, and real request → verdict → `rebalance` cycles through the proxy.
+
+| Invariant | In plain words |
+|---|---|
+| `invariant_totalAssetsCoversOwnerClaims` | The vault is worth at least what all owners could withdraw (a few wei of rounding). |
+| `invariant_costBasisNeverExceedsValue` | An owner's principal never exceeds what their shares are worth, beyond deposit rounding. |
+| `invariant_totalCostBasisCoveredByAssets` | All owners' principal together is covered by the vault's assets. |
+| `invariant_frozenPoolHoldsNoFunds` | A frozen pool holds none of the vault's money and never receives new funds. |
+| `invariant_verdictNeverUsedTwice` | Replaying a spent verdict always reverts. |
+| `invariant_rebalanceRespectsMoveCap` | A rebalance never moves more than `maxMoveBps` (50%) of total assets. |
+
+**One honest test result.** The strict form of the cost-basis invariant failed during the first runs: a 994-wei
+deposit was credited 994 wei of basis but minted 993 shares worth 993 wei. `deposit` adds `assets` to `costBasis`
+while ERC-4626 floors the share mint, so the basis can sit a wei or two above the share value (2 wei was the
+largest gap seen). Withdrawals and transfers already clamp the basis to the position value; deposits do not. The
+suite therefore allows **1,000 wei (0.001 USDC)** of dust on that invariant, and the same per owner on the
+aggregate; the bound is stated in the test rather than left implicit. It is a rounding gap, not a way to extract
+value: any real overstatement would be asset-scale, not dust, and `invariant_totalAssetsCoversOwnerClaims` still
+holds. No contract was changed for these tests.
 
 ## Measured, not claimed
 
@@ -93,7 +273,8 @@ What is **not** used, and why:
   `addPool`, unpause, unfreeze pools and change parameters (confidence, cooldown, move size, min gain, min period,
   max skips, backoff). It cannot withdraw user funds (there is no withdraw-for-admin function) and cannot post
   verdicts. A real deployment needs a multisig plus a timelock.
-- **No external audit.** The 103 Foundry tests are evidence of intended behaviour, not proof of safety.
+- **No external audit.** The 103 unit/fuzz tests and the 6-property invariant suite are evidence of intended
+  behaviour, not proof of safety.
 - **Funds never cross chains.** There is no bridge: Reactive coordinates (information in, instructions out), the
   vaults stay local. A compromise of one chain cannot drain the other directly.
 - **The AI is a gate, not a custodian.** It can only post a verdict that answers an open request, and the vault
@@ -111,17 +292,116 @@ What is **not** used, and why:
   principal-only reduction), and the Phase B2 evidence used only `YIELD_THEN_PRINCIPAL` with no accrued yield, so
   it is unaffected. Details in [`SECURITY.md`](SECURITY.md) and [`DEPLOYMENTS.md`](DEPLOYMENTS.md).
 
-## Roadmap
+## Known issues
 
-- **Privacy.** Reactive has no privacy stack today, so Ronin does not pretend to have one: balances and moves are
+- **`Rebalanced` does not record the from-pool.** The event carries the destination pool, moved amount and deployed
+  amount only, so the source of a move is inferred from the preceding request and rate event, not read from the
+  receipt.
+- **Callback results are not posted back to Lasna.** A callback that reverts is invisible on the Reactive side; the
+  RSC only sees that no ack arrived and retries (max 3 attempts, then `ActionStuck`). That is why the first, failed
+  callback of verdict 44 has no destination tx hash, and why the 683 s loop is reported as recovery. It also means
+  a destination that reverts for a deterministic reason still costs retry attempts.
+- **`npm run verify` prints time-since figures that age.** “Last AI loop … 3 h ago”, “Last payout … 2 days ago” are
+  computed when you run it; they are a snapshot of that moment, not a live-updating dashboard.
+- **The UI's history snapshot is a fixed point.** `ui/src/data/events-snapshot.json` is built at build time with a
+  `generatedAt` time and a head block per chain; the app scans only the tail after it. Rows without a stored
+  timestamp get their time estimated from block distance, so old entries can be a few seconds off.
+- **History is bounded by public RPC limits.** When a scan cannot reach the deployment block it shows a partial
+  history note instead of pretending the list is complete.
+- **Mock pools and a mock asset.** 16 of the Unichain pools and `MockUSDC` are owner-controlled mocks; the Base
+  vault's real leg is the Aave V3 adapter, and testnet Aave rates rarely move on their own, which is why a
+  controllable stress pool sits beside it. These are demo levers, not a yield product.
+- **One admin key.** `onlyAdmin` on the vaults and `onlyOwner` on the RSC are the same EOA. It cannot withdraw user
+  funds or post verdicts, but it can change parameters. A real deployment needs a multisig and a timelock.
+- **Cost-basis history.** The 2026-11-20 build reduced cost basis in proportion to shares burned; it is fixed in the
+  source and in both live 2026-11-22 vaults, and the defect's run is documented rather than hidden.
+- **Invariant coverage is the vault only.** The handler covers deposits, withdrawals, transfers, accrual, breaker
+  exits and verdict-gated rebalances. Plans, the registry and the RSC scheduling loop are covered by unit and fuzz
+  tests, not by the invariant suite.
+
+## Challenges I ran into
+
+**2026-11-20 — request spam.** *Symptom:* every repeated `RateUpdated` produced another `DecisionRequested`, so the
+AI was asked the same question while the rates sat still. *Cause:* `react()` requested on every gap or spike with no
+memory of what it had already asked. *Fix:* a per-`(chain, pool)` `RequestGate` plus a per-chain rolling-hour budget
+(commit `6d1853a`); a changed rate, an `IGNORE`, a `VerdictSkipped` or a vault `RebalanceSkipped` re-arms the gate.
+Tests: `test_repeatedIdenticalEventsProduceOneRequest`, `test_backoffExpiryProducesANewRequest`,
+`test_hourlyCapStopsRequestsPerChain`.
+
+**2026-11-20 — a 746,897-gas cron tick.** *Symptom:* a tick with five due plans cost **746,897 gas**, about 83% of
+the 900,000-gas cap on a Reactive transaction, and the budget drained in minutes. *Cause:* cron ran every tick and a
+tick could execute every due plan. *Fix:* cron is subscribed only while work exists, with at most **3 plans + 2
+retries** per tick and a round-robin cursor (commit `cf7ec99`). An idle tick now measures 74–79k gas and
+`estimatedBurnPerHour()` returns 0 when nothing is pending.
+
+**2026-11-22 — the cost-basis defect.** *Symptom:* `yieldAvailable` read 40 USDC, then still 37 USDC after 25 USDC of
+`YIELD_ONLY` payouts, while the pot shrank — the plan was spending principal without hitting the skip path.
+*Cause:* `_withdraw` reduced `costBasis` in proportion to shares burned, which also removed the same fraction of
+unrealised gain. *Fix:* commit `7fe5da3` measures yield first and reduces basis only by the principal part. Both
+live 2026-11-22 vaults contain the fix; `test_sixYieldOnlyPayoutsLeavePrincipalUntouched` locks it in.
+
+**2026-11-22 — a deterministic retry revert.** *Symptom:* the RSC sent a low-confidence `ACT` to the vault, the
+vault reverted `low confidence`, and the retry machinery spent attempts on a verdict that could never land.
+*Cause:* the confidence floor was only enforced by the vault. *Fix:* commit `11c77fc` makes the RSC check
+`minConfidenceBps` first and emit `VerdictBelowThreshold` instead of calling the vault; a low-confidence `PAUSE` is
+still delivered, because stopping is the safe direction.
+
+**2026-11-23 — the retry that took 683 s.** *Symptom:* verdict 44's first callback reverted and there is no failed
+destination transaction to link; `LoopClosed` reports 683 s. *Cause:* verdict 40 had paused the Unichain vault, and
+Lasna does not post callback results back. *Fix:* an admin `unpause()`, then the RSC's retry landed on attempt 2 of 3
+and emitted `Rebalanced`. It is labelled recovery everywhere, not folded into the latency medians.
+
+*Why there is no result to read:* a Reactive callback is fire-and-forget. The RSC gets no return value and no
+failure event; it only sees whether the destination later emits the ack event it subscribed to. That is why the
+design uses acks plus bounded retries instead of inspecting callback results, and why a destination that reverts
+deterministically still costs attempts.
+
+**2026-11-23 — a frozen target.** *Symptom:* every retry for verdict 39 reverted `bad target`. *Cause:* the step-2
+breaker's `emergencyExit` had frozen pool U, and `rebalance` refuses a frozen target. *Fix:* unfreeze it (tx
+`0xff8d3293…`), obtain a fresh verdict (44) rather than reuse 39, and let the retry land.
+
+**2026-11-28 — reserves hit zero and the contract went debt-blocked.** *Symptom:* `npm run verify` reported two
+FAILs: 0 reserves, **0.0287732 lREACT** debt, Omni marking the RSC `IN_DEBT_BLOCKED`, which stops execution.
+*Cause:* a test standing order was left active, so `Cron100` stayed subscribed and kept paying for ticks until the
+reserve was empty. *Fix:* cancel the plan, `depositTo` 1.0287732 lREACT (tx
+`0x10e6f08b…0dca7`, receipt status 1), debt 0, 1.0 lREACT reserves; the contract then dropped cron itself and left
+0.94 lREACT with `estimatedBurnPerHour() = 0`. Reserves are an operator top-up, not an endowment — it will go red
+again if they run out.
+
+## Roadmap and future developments
+
+Everything in this list is **not built**. The order is the order I would tackle it.
+
+- **Privacy — not built.** Reactive has no privacy stack today, so Ronin does not pretend to have one: balances and moves are
   public. Not attempted.
-- **Depeg guard from pool events.** Extend the breaker from utilisation spikes to stablecoin peg deviation, driven
+- **Depeg guard from pool events — not built.** Extend the breaker from utilisation spikes to stablecoin peg deviation, driven
   by the same pool events the contract already subscribes to.
-- **More chains and destinations.** Additional origin chains and payout destinations, using the same per-chain
+- **More chains and destinations — not built.** Additional origin chains and payout destinations, using the same per-chain
   registration path.
-- **Pausable base contracts.** Adopt a functional omni pausable base if Reactive ships one that redeploys cleanly,
+- **Pausable base contracts — not built.** Adopt a functional omni pausable base if Reactive ships one that redeploys cleanly,
   replacing the local `disableFeed` / `enableFeed` pattern.
-- **Mainnet.** Only after an audit, a multisig/timelock admin and a real yield venue on the destination chains.
+- **Mainnet — not built.** Only after an audit, a multisig/timelock admin and a real yield venue on the destination chains.
+- **Uniswap integration — not built.** Two uses: a depeg guard reading pool events, and paying a standing order in
+  any token by swapping the vault's asset at execution time. Both need a venue on the destination chain and a new
+  audited code path; neither is in this deployment.
+- **More yield strategies — not built.** The vault compares lending rates only; there is no liquidity-provision,
+  basis trade or reward-claiming strategy.
+- **Mutation testing and formal verification — not built.** The invariant suite is randomised testing, not a proof.
+  Mutation testing would check that the tests catch deliberate contract bugs; formal verification of `_withdraw`,
+  cost basis and the verdict checks is the natural next step.
+
+## Acknowledgements
+
+- Reactive Network's 2026 outlook article, [*Reactive Network Utility: Looking forward to 2026*](https://blog.reactive.network/reactive-network-utility-looking-forward-to-2026),
+  for the Autonomous Yield Optimization framing this build follows.
+- Reactive's documentation (<https://dev.reactive.network>) — the economy and debugging pages shaped the reserve,
+  debt and `depositTo` handling; the mainnet/Lasna page documents the faucet contracts.
+- Reactive MCP (<https://mcp.rnk.dev/mcp>) — `get_rc_health`, `trace_reactive_tx`, `decode_callback` and
+  `list_subscriptions` produced the health and trace evidence in `docs/mcp-evidence/`.
+- The Reactive testnet faucet contracts on Base Sepolia (`0x2afaFD298b23b62760711756088F75B7409f5967`) and
+  Ethereum Sepolia (`0x9b9BB25f1A81078C544C829c5EB7822d747Cf434`) for the lREACT this build ran on.
+- OpenZeppelin Contracts (ERC-4626 and ERC-20), Foundry, Aave V3's Base Sepolia test deployment, and the Base
+  Sepolia and Unichain Sepolia Blockscout explorers.
 
 ---
 
@@ -153,7 +433,7 @@ Repository layout:
 | Path | What |
 |---|---|
 | `src/` | `RoninVault` (ERC-4626 + plans), `RoninReactive` (the brain), `DecisionRequester`, `AIVerdictRegistry`, Aave adapter, mocks |
-| `test/` | 103 Foundry tests: vault accounting/plans, reactive scheduling/acks/backoff, Aave adapter |
+| `test/` | 103 unit/fuzz tests plus an invariant suite: vault accounting/plans, reactive scheduling/acks/backoff, Aave adapter |
 | `script/` | `1_DeployReactive`, `2_DeployChain`, `3_WireReactive` |
 | `ai-service/` | `index.js` (NEAR AI answerer), `ops.js` (autonomous top-ups), `proof.js` (writes `PROOF.md`) |
 | `DEPLOYMENTS.md` | every address and transaction of the live testnet deployment |
@@ -283,7 +563,7 @@ the Lasna system contract locally, which uses Cancun opcodes; via_ir because the
 
 ```bash
 forge build
-forge test -vv            # 103 tests, includes the idle and max-plan cron tick gas checks
+forge test -vv            # 104 tests, includes the idle and max-plan cron tick gas checks and the invariants
 cd ai-service && npm install && cd ..
 ```
 
