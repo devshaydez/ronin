@@ -51,8 +51,8 @@ withdraw-for-admin function. It also cannot post AI verdicts. Even so, a stolen 
 rules to unsafe values, so treat it as trusted for this build. A real deployment needs a multisig plus a
 timelock.
 
-**The AI service is off-chain.** It decides *whether to ask* for a move; the on-chain rules decide whether
-the move happens. The AI key can only post verdicts that answer an open request, and every such verdict is
+**The AI service is off-chain.** It answers each request the RSC opens — move, hold or pause — and the on-chain
+rules decide whether that answer has any effect. The AI key can only post verdicts that answer an open request, and every such verdict is
 re-checked by the vault. If the AI service is down, the vault keeps serving deposits and withdrawals and the
 RSC keeps running its own breaker and watchdog; nothing gets stuck.
 

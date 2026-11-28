@@ -2,21 +2,66 @@
 
 **Deposit once. It finds the best yield, protects your money across chains, and pays your bills from what it earns.**
 
-Put USDC in once. Ronin watches lending rates on two test networks and moves your money to the better pool when the
-difference is worth it. If a pool turns dangerous it pulls the money out, pauses deposits on every chain until the
-danger clears, and can pay a standing order (rent, a subscription) straight out of what the deposit earns.
-Your deposit stays in the vault contract on its own chain, and only you can withdraw it. The AI service can only
-post verdicts, the vault's automated moves run only on callbacks from the Reactive contract, and the admin can add
-pools, unpause, unfreeze and change parameters, but has no way to withdraw user funds.
+How it works in one line: Reactive Network watches the pools around the clock, an AI checks whether a move is worth
+making, and the vault double-checks the AI before it moves anything.
+
+- **Smarter moves:** it finds the best yield, and an AI decides whether the move is worth it.
+- **Protected across chains:** a dangerous pool is frozen and the other chains' vaults pause, then heal.
+- **Yield that pays you:** standing orders pay your bills from what the deposit earns.
 
 **Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) · **Demo video:** coming, added before submission · **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) · **Security:** [SECURITY.md](SECURITY.md) · **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) · **Verified contracts:** [DEPLOYMENTS.md#verification](DEPLOYMENTS.md#verification)
+
+## The AI in the loop
+
+Reactive does the watching and the arithmetic. The AI answers one question: given these numbers, is a move worth it?
+
+**What the AI sees.** A `DecisionRequested` event with the candidate pool, rate, EMA, utilisation, gap, 0-10000 risk
+score and trigger, plus a snapshot of every whitelisted pool (name, rate, utilisation) read from the vault.
+
+**What it returns.** One JSON object: `action` (`ACT` / `IGNORE` / `PAUSE`), `targetPool`, `confidence` 0-1 and
+`reasoning` (280 characters max). The service sanitises it before posting: an unknown action becomes `IGNORE`, the
+confidence is clamped, and an `ACT` whose target is not the best safe pool is downgraded. The registry stores the
+action, `confidenceBps`, target pool, `reasoningHash` and timestamp, and emits the reason text in `VerdictReasoning`.
+So both the score and the reason are public and survive on-chain.
+
+**Which model.** NEAR AI, through its OpenAI-compatible `/chat/completions` endpoint at `temperature: 0`. The model
+id comes from `AI_MODEL`; it is not recorded in this repository.
+
+**What the vault does with it.** For a rebalance the vault re-reads the verdict from the registry and requires the
+right action, confidence at or above its floor (70% by default; 60% on the Unichain vault and the RSC, 70% on
+Base), an age under 15 minutes, a verdict never used before, a target pool that matches and is whitelisted, the
+50% move cap, the cooldown, and a profit gate that skips a move earning less than `minAnnualGain`.
+
+- **Noise and manipulation do not move money.** A spike the AI distrusts ends as `IGNORE`, and the vault re-checks
+  every number rather than trusting the answer.
+- **Every decision is readable.** The confidence and the reason are on-chain, so anyone can see why money moved.
+- **The failure mode is a no-op.** If the AI is slow or offline, nothing moves: the vault does not guess on its own.
+
+**One real verdict.** Verdict 39 on Unichain was `ACT`, confidence **6800**, target pool U, with this reason on-chain:
+"Target rate 2400 bps is about 2x the typical 1000 bps peer rate and matches its EMA (2389), so it is sustained
+rather than a spike." (the 280-character text continues with utilisation and riskScore)
+([verdict tx](https://unichain-sepolia.blockscout.com/tx/0x85d7fd0b8ac41f60970afc966e7b56452928b8e07f1adba50c3b120cda9a2979),
+[`DecisionRequested` tx](https://unichain-sepolia.blockscout.com/tx/0x05bf623ccd00537b45c13912ebda8e488d4f942f5e5c27da0a9b449696480472)).
+It was below the 70% default but above that vault's 60% floor, and the vault still refused every callback for it with
+`bad target`, because the breaker had frozen pool U; there is no failed destination tx to link, since Lasna does not
+post callback results back. An admin unfroze the pool
+([tx](https://unichain-sepolia.blockscout.com/tx/0xff8d329397b5973c80791ed0aabc4c469ab02efbb0d297a37fa9a7226e320fba))
+and, after an admin unpause, a fresh verdict 44 at 7000 landed instead. Of the 47 verdicts the service logged for
+this deployment
+(`ai-service/latency.jsonl`), 26 were `ACT`, 17 `IGNORE` and 4 `PAUSE`.
 
 ## The problem
 
 > "I want my yield to pay my bills without watching rates, moving funds or reacting to risk."
 
-One deposit, then Ronin watches the rates, moves the capital only when its own on-chain numbers say the move pays,
-pulls out before a spike becomes a loss, and pays a standing order out of what the deposit earns.
+One deposit, then Ronin watches the rates and moves the capital only when an AI verdict says the move is worth it and
+the vault's own on-chain checks agree. If a spike turns out to be real risk instead, it pulls out before the loss
+lands, and it pays a standing order out of what the deposit earns.
+
+**More detail.** If a pool turns dangerous, Ronin pulls the money out and pauses deposits on every chain until the
+danger clears. Your deposit stays in the vault contract on its own chain and only you can withdraw it, so a wrong
+verdict or a leaked AI key cannot take it: the AI can propose a move, but only the vault can make one. The admin can
+add pools, unpause, unfreeze and change parameters, but cannot withdraw user funds.
 
 ## Why Reactive
 
@@ -25,8 +70,8 @@ describes **Autonomous Yield Optimization** as yield strategies that stop being 
 returns, risks and liquidity conditions evolve, without constant tuning or a keeper. Ronin is that build on the
 piece of it that is actually deployed: one Reactive contract on Lasna subscribes to rate and vault events on Base
 Sepolia and Unichain Sepolia, computes an EMA, deviation, spike and 0-10000 risk score on-chain in `react()`, asks
-an off-chain model only when the numbers warrant it, and then acts itself through callbacks — rebalance, pause, exit,
-or pay a standing order. The same contract pauses every other chain's vault when one chain trips its breaker, and
+an off-chain model only when the numbers warrant it, re-checks that answer in the vault, and then acts through
+callbacks — rebalance, pause, exit, or pay a standing order. The same contract pauses every other chain's vault when one chain trips its breaker, and
 heals the pause when the trigger clears. No keeper bot polls anything in that loop.
 
 ## Beyond a basic Reactive rebalancer
@@ -51,7 +96,7 @@ and useful: the yield pays the bills.
 
 1. **Open the live app** — <https://ronin-live.vercel.app>. It runs in live mode and reads the deployed contracts.
 2. **See real movement on [/app/pools](https://ronin-live.vercel.app/app/pools)** — the *Money moved* panel lists
-   on-chain rebalances with receipt links (amount moved, destination pool, and the verdict that allowed it).
+   AI-approved rebalances with receipt links (the verdict that allowed each move, the amount, the destination pool).
 3. **Open the Reviewer proof tab** — [/app/reviewer](https://ronin-live.vercel.app/app/reviewer) → *Proof*: six
    receipts from the measured run (rebalance, retry, loop close, breaker trip, payout, cross-chain heal), the
    latency breakdown, and the 683 s retry labelled as recovery.
@@ -246,7 +291,7 @@ in the Reviewer proof tab.
 | Reactive reaction | **2.0 s** median | rate event → request posted by the Reactive contract |
 | Request callback | **5.7 s** median | request posted → AI service receives it |
 | AI model call | **12.0 s** median | the off-chain inference hop |
-| Verdict to rebalance | **2.0 s** median | verdict posted → vault moves the funds |
+| Verdict to rebalance | **2.0 s** median | AI verdict posted → vault moves the funds |
 | End-to-end loop | **22 s** median, 26 s worst | origin tx → destination tx, AI included (10 loops) |
 | Standing-order payouts | **10 / 10 executed** | none skipped or expired; due → executed median 50 s, worst 102 s |
 | Omnichain breaker | trips, exits, pauses the other chain, then clears | receipts for all six steps in PROOF.md §2; both vaults unpaused |
@@ -259,7 +304,7 @@ in the Reviewer proof tab.
 |---|---|
 | Event subscriptions on origin chains | Rate feeds (a mock pool, and the real Aave `ReserveDataUpdated` filtered to one reserve), vault `Rebalanced` / `EmergencyExit` / `PoolAdded`, registry `VerdictPosted`, `DecisionRequested` |
 | Stateful on-chain compute in `react()` | Per-pool EMA, deviation, spike and 0-10000 risk score; the request decision is made on-chain, not by the AI |
-| Callbacks as a trigger for off-chain work | Hop 1 calls `DecisionRequester` on the origin chain; the AI only ever answers a request the registry opened |
+| Callbacks as a trigger for off-chain work | Hop 1 calls `DecisionRequester` on the origin chain, and a verdict is only accepted as the answer to that request |
 | Callbacks back to the destination chain | Hop 2 calls the vault: rebalance, pause, unpause, emergency exit, execute a plan, push the omnichain signal |
 | Multi-chain subscriptions, one brain | Breaker or exit on any chain pauses every other chain's vault, and heals itself when the trigger clears |
 | Subscribing from inside `react()` | `vault.addPool()` emits `PoolAdded`; the contract subscribes to the new pool by itself, no owner call |
@@ -295,9 +340,9 @@ What is **not** used, and why:
   behaviour, not proof of safety.
 - **Funds never cross chains.** There is no bridge: Reactive coordinates (information in, instructions out), the
   vaults stay local. A compromise of one chain cannot drain the other directly.
-- **The AI is a gate, not a custodian.** It can only post a verdict that answers an open request, and the vault
-  re-validates everything: action, confidence, age, single use, target pool, whitelist, max 50% of TVL per call,
-  cooldown and the profit gate. A leaked AI key cannot move funds on its own.
+- **A wrong verdict costs a refused move, not funds.** The AI can only post an answer to an open request, and the
+  vault re-validates everything: action, confidence, age, single use, target pool, whitelist, max 50% of TVL per
+  call, cooldown and the profit gate. A leaked AI key cannot move funds on its own.
 - **`Rebalanced` does not record the from-pool.** The event carries the destination pool, moved amount and deployed
   amount only, so the origin pool of a move is inferred from the preceding request and rate event rather than read
   from the receipt.
@@ -426,7 +471,7 @@ Everything in this list is **not built**. The order is the order I would tackle 
 # How it works
 
 ERC-4626 vaults on Base Sepolia and Unichain Sepolia, orchestrated by **one Reactive contract on Lasna**.
-No keeper bot. The AI is woken by the Reactive contract and gated by the vault.
+No keeper bot. An AI answers only when the Reactive contract asks, and the vault re-checks every answer.
 
 ```
  origin chains                              Lasna (Reactive)                         origin chains
@@ -519,8 +564,8 @@ pools on one chain, and the omnichain layer is protection plus a yield signal.
 ## Trust model
 Vault callbacks need (a) the Reactive callback proxy as `msg.sender` and (b) our Reactive contract as the injected
 sender. For AI-driven moves the vault re-reads the verdict from the registry: right action, confidence at or above the
-configured floor (70% default; **60%** on this deployment, matching the RSC), under 15 min old, never used, target
-matches, only whitelisted pools, max 50% of TVL per call, cooldown.
+configured floor (70% by default; **60%** on the Unichain vault and the RSC, 70% on Base), under 15 min old, never
+used, target matches, only whitelisted pools, max 50% of TVL per call, cooldown.
 Reactive-only actions (pause, heal, exit) cannot send funds to a third party, and `unpauseByReactive` only lifts a
 pause set for the same reason (it can never lift an AI or admin pause).
 
