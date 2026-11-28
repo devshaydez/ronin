@@ -2,6 +2,7 @@ import { useReadContract } from 'wagmi';
 import { vaultAbi } from '../lib/abis';
 import { POOL_U, UNICHAIN } from '../lib/deployments';
 import { LIVE } from '../lib/mode';
+import { REFRESH_MS } from '../lib/refresh';
 
 /**
  * Reads the breaker's freeze flag directly from the Unichain vault.
@@ -15,7 +16,7 @@ export function usePoolFrozen() {
     functionName: 'poolFrozen',
     args: [POOL_U],
     chainId: UNICHAIN.chainId,
-    query: { enabled: LIVE, refetchInterval: 5000 },
+    query: { enabled: LIVE, refetchInterval: REFRESH_MS },
   });
 
   return {

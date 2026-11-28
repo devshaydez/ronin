@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { LIVE } from '../lib/mode';
 import { fetchSourceLogs, snapshotNote, snapshotResult, type DecodedEvent } from '../lib/logs';
+import { REFRESH_MS } from '../lib/refresh';
 import { SOURCES, type SourceKey } from '../lib/sources';
 
 const NOTE = 'Some history is unavailable right now. Showing what loaded; retrying automatically.';
@@ -22,8 +23,8 @@ export function useLogs(...keys: SourceKey[]) {
     enabled: LIVE && keys.length > 0,
     initialData: built.length > 0 ? { logs: newestFirst(built.flatMap((result) => result.logs)), partial: false } : undefined,
     initialDataUpdatedAt: 0,
-    staleTime: 30_000,
-    refetchInterval: LIVE ? 45_000 : false,
+    staleTime: 60_000,
+    refetchInterval: LIVE ? REFRESH_MS : false,
     retry: 1,
     queryFn: async () => {
       const results = await Promise.allSettled(keys.map((key) => fetchSourceLogs(SOURCES[key])));

@@ -4,6 +4,7 @@ import { mockVault } from '../data/mock';
 import { vaultAbi, erc20Abi } from '../lib/abis';
 import { BASE } from '../lib/deployments';
 import { LIVE } from '../lib/mode';
+import { WALLET_REFRESH_MS } from '../lib/refresh';
 
 const VAULT = BASE.vault;
 
@@ -23,7 +24,7 @@ export function useVault() {
       { abi: vaultAbi, address: VAULT, functionName: 'costBasis', args: [address ?? '0x0000000000000000000000000000000000000000'], chainId: BASE.chainId },
       { abi: vaultAbi, address: VAULT, functionName: 'totalAssets', chainId: BASE.chainId },
     ],
-    query: { enabled: LIVE && !!address, refetchInterval: 5_000 },
+    query: { enabled: LIVE && !!address, refetchInterval: WALLET_REFRESH_MS },
   });
 
   const asset = base.data?.[0]?.result as Address | undefined;
@@ -39,7 +40,7 @@ export function useVault() {
     functionName: 'convertToAssets',
     args: shares !== undefined ? [shares] : undefined,
     chainId: BASE.chainId,
-    query: { enabled: LIVE && shares !== undefined, refetchInterval: 5_000 },
+    query: { enabled: LIVE && shares !== undefined, refetchInterval: WALLET_REFRESH_MS },
   });
 
   const token = useReadContracts({
@@ -49,7 +50,7 @@ export function useVault() {
       { abi: erc20Abi, address: asset ?? '0x0000000000000000000000000000000000000000', functionName: 'decimals', chainId: BASE.chainId },
       { abi: erc20Abi, address: asset ?? '0x0000000000000000000000000000000000000000', functionName: 'symbol', chainId: BASE.chainId },
     ],
-    query: { enabled: LIVE && !!address && !!asset, refetchInterval: 8_000 },
+    query: { enabled: LIVE && !!address && !!asset, refetchInterval: WALLET_REFRESH_MS },
   });
 
   const decimals = Number((token.data?.[2]?.result as number | undefined) ?? 6);

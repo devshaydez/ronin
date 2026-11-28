@@ -4,6 +4,7 @@ import { BASE, UNICHAIN, type ChainDeployment } from '../lib/deployments';
 import { LIVE } from '../lib/mode';
 import { byEvent, useLogs } from './useLogs';
 import type { DecodedEvent } from '../lib/logs';
+import { REFRESH_MS } from '../lib/refresh';
 
 export type PlanState = 'active' | 'skipped' | 'completed' | 'cancelled' | 'expired';
 
@@ -55,13 +56,13 @@ function useChainPlans(chain: ChainDeployment, history: DecodedEvent[]) {
     address: chain.vault,
     functionName: 'planCount',
     chainId: chain.chainId,
-    query: { enabled: LIVE, refetchInterval: 20_000 },
+    query: { enabled: LIVE, refetchInterval: REFRESH_MS },
   });
   const total = Number(count.data ?? 0);
   const ids = Array.from({ length: total }, (_, i) => BigInt(i + 1));
   const reads = useReadContracts({
     contracts: ids.map((id) => ({ abi: vaultAbi, address: chain.vault, functionName: 'plans' as const, args: [id], chainId: chain.chainId })),
-    query: { enabled: LIVE && total > 0, refetchInterval: 20_000 },
+    query: { enabled: LIVE && total > 0, refetchInterval: REFRESH_MS },
   });
   const plans: LivePlan[] = [];
   ids.forEach((id, i) => {

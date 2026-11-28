@@ -1,6 +1,7 @@
 import { createPublicClient, http, parseEventLogs, type Abi, type Log, type PublicClient } from 'viem';
 import { baseSepolia, unichainSepolia } from 'viem/chains';
 import { BASE_RPC, LASNA_RPC, UNICHAIN_RPC } from './deployments';
+import { breakerOpen, chainKey, explorerQuery, readProxy } from './proxy';
 import snapshotJson from '../data/events-snapshot.json';
 
 export const lasnaChain = {
@@ -39,8 +40,8 @@ export interface LogSource {
   abi: Abi;
   fromBlock: bigint;
   rangeLimit?: number;
-  /** Blockscout base URL used when the RPC cannot serve this range (or first, if asked). */
-  explorer?: string;
+  /** Blockscout chain served through /api/explorer when the RPC cannot serve this range. */
+  explorer?: 'base' | 'unichain';
   /** Prefer the explorer for a cold read; a warm cache is always completed over the RPC. */
   explorerFirst?: boolean;
 }
@@ -106,26 +107,6 @@ const SNAPSHOT = snapshotJson as unknown as {
   sources: Record<string, SnapshotSource | undefined>;
 };
 
-/**
- * Public RPCs only. They disagree: Unichain's own node caps a range at 1,000 blocks,
- * thirdweb caps at 1,000, publicnode prunes old history, and dRPC's free plan allows 100.
- * Rotating between them keeps a scan alive when one starts answering 429.
- */
-const RPC_ENDPOINTS: Record<number, string[]> = {
-  [baseSepolia.id]: uniq([BASE_RPC, 'https://base-sepolia-rpc.publicnode.com']),
-  [unichainSepolia.id]: uniq([
-    UNICHAIN_RPC,
-    'https://1301.rpc.thirdweb.com',
-    'https://unichain-sepolia-rpc.publicnode.com',
-    'https://unichain-sepolia.drpc.org',
-  ]),
-  5318007: uniq([LASNA_RPC]),
-};
-
-function uniq(values: string[]) {
-  return [...new Set(values.filter(Boolean))];
-}
-
 /** One request at a time per host: Blockscout answers a burst of parallel queries with 429. */
 const hostQueue = new Map<string, Promise<unknown>>();
 function serialise<T>(host: string, job: () => Promise<T>): Promise<T> {
@@ -164,73 +145,26 @@ function classify(message: string, status?: number): FailureKind {
   return 'other';
 }
 
-/** Minimal JSON-RPC call. Keeping the transport visible lets us tell 429 apart from a bad range. */
-async function rpc(url: string, method: string, params: unknown[], timeoutMs = 20_000): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+/**
+ * Minimal JSON-RPC read through the Vercel proxy. The proxy owns endpoint rotation, retries
+ * and the cache; this side still classifies failures because a range error means "chunk it".
+ */
+async function rpc(chainId: number, method: string, params: unknown[] = []): Promise<unknown> {
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    let json: { result?: unknown; error?: { message?: string; code?: number } };
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new RpcFailure(`${method}: HTTP ${res.status}`, classify(text, res.status));
-    }
-    if (json.error) {
-      const message = json.error.message ?? `RPC error ${json.error.code ?? ''}`.trim();
-      throw new RpcFailure(message, classify(message, res.status));
-    }
-    if (!res.ok) throw new RpcFailure(`${method}: HTTP ${res.status}`, classify(text, res.status));
-    return json.result;
+    return await readProxy(chainKey(chainId), method, params);
   } catch (error) {
-    if (error instanceof RpcFailure) throw error;
     const message = error instanceof Error ? error.message : String(error);
-    throw new RpcFailure(/abort/i.test(message) ? `${method}: timed out` : message, 'other');
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-interface EndpointState { failures: number; coolUntil: number }
-const endpointState = new Map<string, EndpointState>();
-
-function availableEndpoint(chainId: number): string | undefined {
-  const now = Date.now();
-  return (RPC_ENDPOINTS[chainId] ?? []).find((url) => (endpointState.get(url)?.coolUntil ?? 0) <= now);
-}
-
-function coolDown(url: string) {
-  const state = endpointState.get(url) ?? { failures: 0, coolUntil: 0 };
-  state.failures += 1;
-  state.coolUntil = Date.now() + Math.min(20_000, jitter(750 * 2 ** Math.min(state.failures, 4)));
-  endpointState.set(url, state);
-}
-
-function warm(url: string) {
-  const state = endpointState.get(url);
-  if (state) {
-    state.failures = 0;
-    state.coolUntil = 0;
+    throw new RpcFailure(message, classify(message));
   }
 }
 
 async function headBlock(chainId: number): Promise<bigint | undefined> {
-  for (const url of RPC_ENDPOINTS[chainId] ?? []) {
-    try {
-      const value = await rpc(url, 'eth_blockNumber', [], 10_000);
-      warm(url);
-      return BigInt(value as string);
-    } catch {
-      coolDown(url);
-    }
+  if (breakerOpen()) return undefined;
+  try {
+    return BigInt((await rpc(chainId, 'eth_blockNumber')) as string);
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 function decode(source: LogSource, logs: Log[]): DecodedEvent[] {
@@ -343,24 +277,24 @@ export function snapshotNote(chainIds: number[]): string | undefined {
 }
 
 /**
- * One filtered history query on Blockscout. It serves the whole range in one call and gives
- * real block timestamps. A 429 is retried with backoff, then reported as a rate failure so
- * the caller can fall back to the RPCs instead of showing a red error.
+ * One filtered history query, served by the explorer through the Vercel proxy (one upstream
+ * call per range, real block timestamps, cached server-side). A failure is a rate/other
+ * failure so the caller can fall back to chunked RPC reads instead of showing a red error.
  */
 async function scanExplorer(source: LogSource, fromBlock: bigint = source.fromBlock): Promise<DecodedEvent[]> {
-  const base = source.explorer;
-  if (!base) throw new RpcFailure(`${source.key}: no explorer configured`, 'other');
-  const url = `${base}/api?module=logs&action=getLogs&address=${source.address}&fromBlock=${fromBlock}&toBlock=latest`;
+  const chain = source.explorer;
+  if (!chain) throw new RpcFailure(`${source.key}: no explorer configured`, 'other');
+  const url = explorerQuery(chain, {
+    module: 'logs',
+    action: 'getLogs',
+    address: source.address,
+    fromBlock: fromBlock.toString(),
+    toBlock: 'latest',
+  });
 
-  const response = await serialise(base, async () => {
-    let last = { status: 0, text: '' };
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await fetch(url, { headers: { accept: 'application/json' } });
-      last = { status: res.status, text: await res.text() };
-      if (last.status !== 429 && !/rate limit|too many requests/i.test(last.text)) return last;
-      if (attempt < 2) await sleep(jitter(800 * 2 ** attempt));
-    }
-    return last;
+  const response = await serialise(chain, async () => {
+    const res = await fetch(url, { headers: { accept: 'application/json' } });
+    return { status: res.status, text: await res.text() };
   });
 
   if (response.status === 429) throw new RpcFailure('explorer rate limit', 'rate');
@@ -443,17 +377,15 @@ async function scanRpc(source: LogSource, cached: CacheEntry | undefined, budget
 
   while (from <= latest) {
     if (Date.now() - started > budgetMs || requests >= 140) { partial = true; break; }
-    const url = availableEndpoint(source.chainId);
-    if (!url) { partial = true; break; }
+    if (breakerOpen()) { partial = true; break; }
 
     const to = from + chunk - 1n > latest ? latest : from + chunk - 1n;
     try {
-      const rows = (await rpc(url, 'eth_getLogs', [{
+      const rows = (await rpc(source.chainId, 'eth_getLogs', [{
         address: source.address,
         fromBlock: `0x${from.toString(16)}`,
         toBlock: `0x${to.toString(16)}`,
       }])) as RawRpcLog[] | undefined;
-      warm(url);
       for (const log of decode(source, (rows ?? []).map(toLog))) out.set(log.key, log);
       lastOk = to;
       from = to + 1n;
@@ -470,7 +402,6 @@ async function scanRpc(source: LogSource, cached: CacheEntry | undefined, budget
         chunk = chunk / 2n;
         continue; // same window, smaller range
       }
-      coolDown(url);
       windowFailures += 1;
       if (windowFailures >= 8) { partial = true; break; }
       await sleep(jitter(250));
@@ -615,5 +546,4 @@ export function fetchSourceLogs(source: LogSource): Promise<SourceResult> {
 
 export function clearLogCache() {
   cache.clear();
-  endpointState.clear();
 }

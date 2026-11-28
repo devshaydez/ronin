@@ -2,6 +2,7 @@ import { useReadContract, useReadContracts } from 'wagmi';
 import { formatUnits, parseAbi } from 'viem';
 import { BASE, UNICHAIN, type ChainDeployment } from '../lib/deployments';
 import { LIVE } from '../lib/mode';
+import { REFRESH_MS } from '../lib/refresh';
 
 const vaultAbi = parseAbi([
   'function poolsLength() view returns (uint256)',
@@ -31,13 +32,13 @@ function useChainPools(chain: ChainDeployment) {
     address: chain.vault,
     functionName: 'poolsLength',
     chainId: chain.chainId,
-    query: { enabled: LIVE, refetchInterval: 20_000 },
+    query: { enabled: LIVE, refetchInterval: REFRESH_MS },
   });
   const total = Number(count.data ?? 0);
   const ids = Array.from({ length: total }, (_, i) => BigInt(i));
   const addresses = useReadContracts({
     contracts: ids.map((id) => ({ abi: vaultAbi, address: chain.vault, functionName: 'pools' as const, args: [id], chainId: chain.chainId })),
-    query: { enabled: LIVE && total > 0, refetchInterval: 20_000 },
+    query: { enabled: LIVE && total > 0, refetchInterval: REFRESH_MS },
   });
   const pools = (addresses.data ?? []).map((r) => r.result as `0x${string}` | undefined).filter((a): a is `0x${string}` => !!a);
   const details = useReadContracts({
@@ -47,7 +48,7 @@ function useChainPools(chain: ChainDeployment) {
       { address, abi: POOL_ABI, functionName: 'utilizationBps' as const, chainId: chain.chainId },
       { address, abi: POOL_ABI, functionName: 'balanceOf' as const, args: [chain.vault] as const, chainId: chain.chainId },
     ]),
-    query: { enabled: LIVE && pools.length > 0, refetchInterval: 20_000 },
+    query: { enabled: LIVE && pools.length > 0, refetchInterval: REFRESH_MS },
   });
   const rows: LivePool[] = [];
   pools.forEach((address, i) => {
