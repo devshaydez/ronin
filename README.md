@@ -34,9 +34,6 @@ confidence is clamped, and an `ACT` whose target is not the best safe pool is do
 action, `confidenceBps`, target pool, `reasoningHash` and timestamp, and emits the reason text in `VerdictReasoning`.
 So both the score and the reason are public and survive on-chain.
 
-**Which model.** NEAR AI, through its OpenAI-compatible `/chat/completions` endpoint at `temperature: 0`. The model
-id comes from `AI_MODEL`; it is not recorded in this repository.
-
 **What the vault does with it.** For a rebalance the vault re-reads the verdict from the registry and requires the
 right action, confidence at or above its floor (70% by default; 60% on the Unichain vault and the RSC, 70% on
 Base), an age under 15 minutes, a verdict never used before, a target pool that matches and is whitelisted, the
