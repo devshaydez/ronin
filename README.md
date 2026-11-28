@@ -10,9 +10,15 @@ making, and the vault double-checks the AI before it moves anything.
 - **Yield that pays you:** standing orders pay your bills from what the deposit earns.
 
 **Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) 
+
 · **Demo video:** coming, added before submission 
+
 · **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) 
-· **Security:** [SECURITY.md](SECURITY.md) · **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) 
+
+· **Security:** [SECURITY.md](SECURITY.md) 
+
+· **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) 
+
 · **Verified contracts:** [DEPLOYMENTS.md#verification](DEPLOYMENTS.md#verification)
 
 ## The AI in the loop
