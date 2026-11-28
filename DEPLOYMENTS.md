@@ -149,7 +149,7 @@ Every Phase B2 action hash is listed below and in `ai-service/PROOF.md`.
 **Reactive MCP**: full text in `docs/mcp-evidence/`. `get_rc_health` = **HEALTHY**, debt 0, reserves
 0.4292435 lREACT, 39/39 subscriptions, 0 reverts/hour; `list_subscriptions` = 39 active, 0 inactive.
 
-### Final minimum-cost state
+### Final minimum-cost state (2026-11-23)
 
 `feedOn=false`, `cronOn=false`, `watchdog=false`, `activePlans=0`, `pendingActions=0`,
 `estimatedBurnPerHour()=0`; Base vault unpaused 990.000000 USDC, Unichain vault unpaused 997.000000 USDC;
