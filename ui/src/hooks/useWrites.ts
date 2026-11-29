@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { erc20Abi, maxUint256, parseUnits, type Address } from 'viem';
+import { erc20Abi, parseUnits, type Address } from 'viem';
 import { useAccount, useSwitchChain, useWriteContract } from 'wagmi';
 import { vaultAbi } from '../lib/abis';
 import { BASE, type ChainDeployment } from '../lib/deployments';
@@ -149,7 +149,7 @@ export function useWrites() {
               address: asset,
               abi: erc20Abi,
               functionName: 'approve',
-              args: [BASE.vault, maxUint256],
+              args: [BASE.vault, value],
               chainId: BASE.chainId,
             });
             setTx({ stage: 'pending', label: 'Approve USDC', chain: BASE, hash: approveHash, approveHash });
