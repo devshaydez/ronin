@@ -113,6 +113,17 @@ and useful: the yield pays the bills.
 5. **Read [`SECURITY.md`](SECURITY.md)** — actors, threat model with the test that proves each property, the single
    admin key, and what is not audited.
 
+### Questions a judge will ask
+
+| Question | Short answer | Proof |
+|---|---|---|
+| Can a contract react without a bot? | Yes. One Reactive contract subscribes to rate and vault events and computes EMA, deviation, spike and risk score on-chain; nothing polls off-chain. | [Reactive infrastructure](#reactive-infrastructure-used) |
+| Does it keep state across chains? | One brain keeps per-chain state on Lasna; each vault keeps its own funds and trusts only its callback proxy plus the RSC. | [How it works](#how-it-works) |
+| What if the AI is wrong or offline? | Wrong: the vault re-checks and refuses (verdict 39). Offline: no rebalance happens; protection and payouts continue. | [What needs the AI](#what-needs-the-ai-and-what-does-not) |
+| What does it cost to run? | 3.8075081 lREACT for the measured Phase B2 run; idle is 0 gas/h with feed, cron and plans off. | [Operating costs](#operating-costs) |
+| What happens when a callback fails? | The RSC retries until the ack arrives, at most 3 attempts, then `ActionStuck`; a deterministic revert therefore costs attempts. | [Challenges](#challenges-i-ran-into) |
+| Who can move funds? | Only the depositor, through ERC-4626 `withdraw`; the AI can answer a request but cannot move funds, and the admin cannot withdraw user funds. | [Trust model](#trust-model) |
+
 ## How each flow works
 
 The labels below are the contract and event names you will see on the explorers and in `ai-service/PROOF.md`.
