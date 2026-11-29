@@ -45,6 +45,17 @@ Of the 47 verdicts on the two registries, 26 were `ACT`, 17 `IGNORE` and 4 `PAUS
 no keys) reads them back from the contracts and prints the same counts; the service's own log is
 [docs/evidence/verdicts.jsonl](docs/evidence/verdicts.jsonl).
 
+## What needs the AI and what does not
+
+- **The AI gates one thing: a yield rebalance between pools.** No verdict, no move.
+- **Protection never waits for it.** The omnichain breaker, the stale-data watchdog and the pause/heal callbacks are
+  Reactive-only; `test_breakerTripsOnHighUtilisationWithoutAI` and `test_watchdogIsOptInAndKeepsCronOn` prove those
+  paths need no verdict.
+- **Payouts and cron are Reactive-only too.** `test_planPaysWhilePaused` and the cron tests cover standing orders
+  with no AI step in the path.
+- **If the AI service is down, a rebalance simply does not happen.**
+- An AI-offline drill on a live chain is **evidence run pending** (not in `ai-service/PROOF.md`).
+
 ## The problem
 
 > "I want my yield to pay my bills without watching rates, moving funds or reacting to risk."
