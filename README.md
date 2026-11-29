@@ -11,6 +11,8 @@ making, and the vault double-checks the AI before it moves anything.
 
 **Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) · **Demo video:** coming, added before submission · **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) · **Security:** [SECURITY.md](SECURITY.md) · **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) · **Verified contracts:** [DEPLOYMENTS.md#verification](DEPLOYMENTS.md#verification)
 
+Testnet demo on a new domain. Some wallets show a phishing warning for new sites; it is a false positive pending review, and the source is in this repo. Use a burner testnet wallet.
+
 ## The AI in the loop
 
 Reactive does the watching and the arithmetic. The AI answers one question: is a move worth it?
