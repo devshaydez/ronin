@@ -22,8 +22,9 @@ Reactive does the watching and the arithmetic. The AI answers one question: is a
   whose target is not the best safe pool is downgraded.
 - **What lands on-chain.** The registry stores the action, `confidenceBps`, target, `reasoningHash` and timestamp, and
   emits the reason text in `VerdictReasoning`, so both score and reason are public.
-- **Which model.** NEAR AI, OpenAI-compatible `/chat/completions` at `temperature: 0`. The id comes from `AI_MODEL`
-  and is not recorded in this repository.
+- **How it is asked.** A language model is called with a fixed prompt at temperature 0 and must answer in a strict
+  JSON format. Anything that fails the service's checks becomes `IGNORE`; a reply with no JSON at all posts nothing,
+  so the request simply goes unanswered.
 - **What the vault checks.** Right action, confidence at or above its floor (70% default; 60% on the Unichain vault
   and the RSC, 70% on Base), age under 15 min, never used before, matching whitelisted target, 50% move cap,
   cooldown, profit gate (`minAnnualGain`).
@@ -411,7 +412,7 @@ No keeper bot. An AI answers only when the Reactive contract asks, and the vault
  PoolAdded  ───────────────────────────▶     │ HOP 1: requestCallback ───────────────▶ DecisionRequester
  Registry.VerdictPosted ───────────────▶     │                                              │ DecisionRequested
  DecisionRequested ────────────────────▶     │                                              ▼
- Cron100 (~2 min) ─────────────────────▶     │                                      ai-service (NEAR AI)
+ Cron100 (~2 min) ─────────────────────▶     │                                      ai-service (off-chain)
                                              │                                              │ postVerdict
                                              │ HOP 2: ACT/PAUSE verdict ◀── VerdictPosted ──┘ (AIVerdictRegistry)
                                              ├─ rebalance / pauseByVerdict ──────────▶ RoninVault (re-validates)
@@ -428,7 +429,7 @@ Repository layout:
 | `src/` | `RoninVault` (ERC-4626 + plans), `RoninReactive` (the brain), `DecisionRequester`, `AIVerdictRegistry`, Aave adapter, mocks |
 | `test/` | 103 unit/fuzz tests plus an invariant suite: vault accounting/plans, reactive scheduling/acks/backoff, Aave adapter |
 | `script/` | `1_DeployReactive`, `2_DeployChain`, `3_WireReactive` |
-| `ai-service/` | `index.js` (NEAR AI answerer), `ops.js` (autonomous top-ups), `proof.js` (writes `PROOF.md`) |
+| `ai-service/` | `index.js` (off-chain answerer), `ops.js` (autonomous top-ups), `proof.js` (writes `PROOF.md`) |
 | `DEPLOYMENTS.md` | every address and transaction of the live testnet deployment |
 | `ai-service/PROOF.md` | generated evidence: origin tx → Reactive tx → destination tx per loop |
 
