@@ -140,7 +140,7 @@ sequenceDiagram
     participant G as AIVerdictRegistry
     participant V as RoninVault
     P->>R: RateUpdated → RateObserved
-    R->>R: EMA, deviation, spike, risk score; gap or spike? RequestGate
+    R->>R: EMA, deviation, spike, risk score, then the gap check (RequestGate)
     R->>Q: requestDecision callback
     Q-->>AI: DecisionRequested
     AI->>G: postVerdict (ACT)
@@ -202,7 +202,7 @@ sequenceDiagram
         V->>V: yield first, then principal if the mode allows
         V-->>R: PlanExecuted (nextDue, remaining)
     end
-    R->>R: ack clears in-flight; last payment, cancel or max skips ends the plan
+    R->>R: ack clears in-flight, and the last payment, a cancel or max skips ends the plan
 ```
 
 `YIELD_ONLY` expires after `maxSkips` (12) consecutive empty periods; `YIELD_THEN_PRINCIPAL` consumes a payment on
