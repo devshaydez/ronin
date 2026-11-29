@@ -9,7 +9,17 @@ making, and the vault double-checks the AI before it moves anything.
 - **Protected across chains:** a dangerous pool is frozen and the other chains' vaults pause, then heal.
 - **Yield that pays you:** standing orders pay your bills from what the deposit earns.
 
-**Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) · **Demo video:** coming, added before submission · **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) · **Security:** [SECURITY.md](SECURITY.md) · **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) · **Verified contracts:** [DEPLOYMENTS.md#verification](DEPLOYMENTS.md#verification)
+· **Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) 
+
+· **Demo video:** coming, added before submission 
+
+· **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) 
+
+· **Security:** [SECURITY.md](SECURITY.md) 
+
+· **Deployments:** [DEPLOYMENTS.md](DEPLOYMENTS.md) 
+
+· **Verified contracts:** [DEPLOYMENTS.md#verification](DEPLOYMENTS.md#verification)
 
 Testnet demo on a new domain. Some wallets show a phishing warning for new sites; it is a false positive pending review, and the source is in this repo. Use a burner testnet wallet.
 
