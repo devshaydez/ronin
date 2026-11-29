@@ -145,6 +145,79 @@ committed under `docs/mcp-evidence/`.
 - **All controls are restored:** feed off, cron off, watchdog off, no active plans, no pending actions, both
   vaults unpaused, debt 0, `estimatedBurnPerHour()=0`.
 
+## AI-offline drill (2026-11-29)
+
+Run on the current deployment with `ai-service` **not started**: no AI process ran at any point in the drill, so
+every request below reached the registry unanswered. Window 21:15–22:15 UTC. Every transaction below has
+receipt status `1`.
+
+**Baseline** (`npm run verify`, all checks passing): RSC reserves **0.9427639 lREACT**, debt 0, `feedOn=false`,
+`cronOn=false`, `watchdog=false`, `activePlans=0`, `pendingActions=0`, `estimatedBurnPerHour()=0`, 39/39
+subscriptions active; Base vault not paused, 1116.003946 USDC in the Aave adapter pool; Unichain vault not
+paused, 997.000000 USDC all in pool U, U not frozen.
+
+**What the drill turned on: nothing.** `feedOn()` stayed `false` and `cronOn()` stayed `false` throughout, and
+no admin transaction was sent. The mock-pool `RateUpdated` subscriptions are always active — only the separate
+Aave reserve feed sits behind `feedOn()` — and no plan, retry or watchdog work existed for cron to tick. The
+drill confirms the first point: `RateObserved` fired on Lasna with `feedOn()=false`.
+
+### 1. A clearly better pool, with nothing to answer the request
+
+| What | Chain | Tx | Block |
+|---|---|---|---|
+| Pool A `setRate(4500,3500)` | Unichain | `0xb78fda635bc70c5c88a971a10f09db20a987220d16da4362aa4ada840e92b196` | 69134846 |
+| `RateObserved(1301, A, 4500, 1364, 3500)` + `DecisionRequestSent(1301, A, gap 4200, risk 10000, trigger 1)` | Lasna | `0xa3a59e83c3c1e3a6ab1549fcdf5a72428dfd61506119151633d8e4d231da80d4` | 9565188 |
+| `RequestObserved(1301, requestId 49)` | Lasna | `0xb67ed39f7dac1b4751d83604d648b397996580d3fbb2861532d08516408d0bcb` | 9565190 |
+| `DecisionRequested(id 49, A, gap 4200, trigger 1)` | Unichain | `0x9871024e36b77f63086db5e4a4fe35dd6efa48a90ad4a9d5d93c52180252a0d1` | 69134848 |
+| Pool A `setRate(2400,3500)`, back to baseline | Unichain | `0x23f949a5ade379c27fe004491b4b34bef3dc4948b22144c5d74fda332b537066` | 69136565 |
+| `DecisionRequestSent(1301, A, gap 2100, risk 10000, trigger 1)` | Lasna | `0x8b5a4d6e2996db43a3a199a5706973fdc49eadb08be30a1b7c1bcd372d78cfff` | 9566763 |
+| `RequestObserved(1301, requestId 50)` | Lasna | `0x4cdc0a73dafc782cb798bf60ce1ccae89fefae37f11b106ea6d255de703da2fd` | 9566765 |
+
+Two requests were sent, ids **49** and **50**. The second followed the Pool A reset and reported a 2100 bps gap,
+while the first reported 4200 bps.
+
+Waited **23 min 41 s** after the first request (21:21:11 → 21:44:52 UTC), more than two 600 s request backoff
+windows. Observed over that window (Unichain registry and vault, blocks 69,134,841–69,137,482):
+
+- `VerdictPosted`: **0 events**. Neither request was answered.
+- `Rebalanced`, `RebalanceSkipped`, `PausedByVerdict` on the Unichain vault: **0 events**. The only vault logs in
+the window are two `OmniSignal` entries from the request callbacks (blocks 69,134,848 and 69,136,568).
+- Unichain vault `totalAssets` 997.000000 → **997.000000 USDC**, pool U `balanceOf(vault)` 997.000000 →
+  **997.000000 USDC**: balances and allocation did not move.
+- RSC reserves did not change at all during the wait (0.8794633 at both 21:36:42 and 21:44:52), because cron and
+the feed were off and no event arrived.
+
+### 2. Breaker and heal, still with no AI
+
+| What | Chain | Tx | Block |
+|---|---|---|---|
+| Pool U `setRate(2400,9700)` | Unichain | `0xff196db807d2b4c2140a87b9548e8078da00041d9e6540e5a2f506d7d4e20b3a` | 69136720 |
+| `RateObserved(util 9700)` + `BreakerTripped(1301, U, 9700)` | Lasna | `0x73549bd41e3d839a53a74c5d468f7677847db9e5a4692a1dcc145f110b157694` | 9566907 |
+| U `EmergencyExit`, **997.000000 USDC** withdrawn | Unichain | `0xe39c929d95530804ab750e59919129eef65781aa224f4016e52bb9843e9a5c91` | 69136723 |
+| `ExitObserved(1301, U, 997000000)` + `OmniPause(paused 84532, source 1301)` | Lasna | `0x7ee15b8ae4bb2c8eee3ccdc5601cc7ab57c1170ceea6e364e76d676fb5d4c2c4` | 9566910 |
+| Base `PausedByReactive(OMNI_BREAKER)` | Base | `0xea9ac39e431202e93d64525f7d3009ab1622a0b1bbccf9bd8c9baf9af5e90086` | 65336421 |
+| Pool U `setRate(2400,3500)` (heal) | Unichain | `0x6b617f277f43454a558f29c28f20b9c09160bb13610cedcc963e1cb0b2037183` | 69139457 |
+| `BreakerCleared` + `OmniHeal(84532)` + `RequestSuppressed(A, "backoff")` | Lasna | `0xad556721191251fdb6499a84f72b5ee233d0c048dc88ac6fc417a6a137549149` | 9567308 |
+| Base `UnpausedByReactive(OMNI_BREAKER)` | Base | `0xc9c8c1bd84beec5be1923af02dff9f807851deaecac5673a95fb983c9efbb8d7` | 65338569 |
+| Admin `unfreeze(U)` → `PoolUnfrozen(U)` | Unichain | `0x301a397cd714d98bb253e500f61474ad067260f4c3e73c8f65f97e6ff3f666f2` | 69137324 |
+
+`PausedByReactive` reason is `0x8eb973cd…` = `keccak256("OMNI_BREAKER")`. The exit withdrew the vault's whole
+position in U (997.000000 USDC), so after it the Unichain vault holds 997.000000 USDC idle and 0 in any pool;
+the vault's `totalAssets` did not change. Base paused and unpaused with no admin action. Pool U stayed frozen
+after the automatic heal and needed the admin `unfreeze` shown above, exactly as the safety screen documents.
+
+### 3. State afterwards
+
+`feedOn=false`, `cronOn=false`, `watchdog=false`, `activePlans=0`, `pendingActions=0`,
+`estimatedBurnPerHour()=0`, debt 0, 39/39 subscriptions active, both vaults unpaused, pool U not frozen, no
+plans created at any point. `npm run verify`: **all checks passed**. Base vault 1116.003994 USDC (Aave interest
+moved it by 0.000048 USDC during the hour), Unichain vault 997.000000 USDC, all idle.
+
+**lREACT spent: 0.1989129** (0.9427639 → 0.743851). The reserve never went below 0.743851, the 5 lREACT budget
+was not approached, and nothing was topped up. Measured between checkpoints: 0.0633006 for the first request
+reaction and its callback (including the 23-minute wait, which cost nothing), 0.0790922 for the second request,
+0.0157618 for the breaker trip, 0.0407583 for the heal and the Base unpause.
+
 ---
 
 # Historical Phase B report (2026-11-20 deployment)

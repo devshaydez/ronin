@@ -211,7 +211,10 @@ no keys) reads them back from the contracts and prints the same counts; the serv
 - **Payouts and cron are Reactive-only too.** `test_planPaysWhilePaused` and the cron tests cover standing orders
   with no AI step in the path.
 - **If the AI service is down, a rebalance simply does not happen.**
-- An AI-offline drill on a live chain is **evidence run pending** (not in `ai-service/PROOF.md`).
+- An AI-offline drill on a live chain ran on 2026-11-29: two requests went unanswered and nothing was
+  rebalanced, while the breaker still tripped, paused the other chain's vault and healed with the service off.
+  Receipts in
+  [`ai-service/PROOF.md#ai-offline-drill-2026-11-29`](ai-service/PROOF.md#ai-offline-drill-2026-11-29).
 
 ## Testnet transactions
 
