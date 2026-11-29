@@ -4,6 +4,7 @@
   "private": true,
   "description": "Ronin contracts, AI service and UI. Root script delegates read-only checks to the AI service.",
   "scripts": {
-    "verify": "npm --prefix ai-service run verify"
+    "verify": "npm --prefix ai-service run verify",
+    "verdicts": "npm --prefix ai-service run verdicts"
   }
 }

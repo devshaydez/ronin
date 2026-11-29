@@ -46,9 +46,9 @@ It was below the 70% default but above that vault's 60% floor, and the vault sti
 `bad target`, because the breaker had frozen pool U; there is no failed destination tx to link, since Lasna does not
 post callback results back. An admin unfroze the pool
 ([tx](https://unichain-sepolia.blockscout.com/tx/0xff8d329397b5973c80791ed0aabc4c469ab02efbb0d297a37fa9a7226e320fba))
-and, after an admin unpause, a fresh verdict 44 at 7000 landed instead. Of the 47 verdicts the service logged for
-this deployment
-(`ai-service/latency.jsonl`), 26 were `ACT`, 17 `IGNORE` and 4 `PAUSE`.
+and, after an admin unpause, a fresh verdict 44 at 7000 landed instead. Of the 47 verdicts on the two registries,
+26 were `ACT`, 17 `IGNORE` and 4 `PAUSE`. `npm run verdicts` (read-only, no keys) reads them back from the contracts
+and prints the same counts; the service's own log is [docs/evidence/verdicts.jsonl](docs/evidence/verdicts.jsonl).
 
 ## The problem
 
