@@ -288,14 +288,10 @@ fuzzer may pick impossible inputs that the handler catches. The handler drives `
 | `invariant_verdictNeverUsedTwice` | Replaying a spent verdict always reverts. |
 | `invariant_rebalanceRespectsMoveCap` | A rebalance never moves more than `maxMoveBps` (50%) of total assets. |
 
-**One honest test result.** The strict form of the cost-basis invariant failed during the first runs: a 994-wei
-deposit was credited 994 wei of basis but minted 993 shares worth 993 wei. `deposit` adds `assets` to `costBasis`
-while ERC-4626 floors the share mint, so the basis can sit a wei or two above the share value (2 wei was the
-largest gap seen). Withdrawals and transfers already clamp the basis to the position value; deposits do not. The
-suite therefore allows **1,000 wei (0.001 USDC)** of dust on that invariant, and the same per owner on the
-aggregate; the bound is stated in the test rather than left implicit. It is a rounding gap, not a way to extract
-value: any real overstatement would be asset-scale, not dust, and `invariant_totalAssetsCoversOwnerClaims` still
-holds. No contract was changed for these tests.
+**One honest test result.** The strict form of the cost-basis invariant failed by 1-2 wei because `deposit` credits
+basis while ERC-4626 floors the share mint; the suite states a **1,000 wei (0.001 USDC)** dust bound instead of
+hiding it, and `invariant_totalAssetsCoversOwnerClaims` still holds. The numbers, and why this is rounding rather
+than an extraction path, are in [`SECURITY.md`](SECURITY.md#invariants). No contract was changed for these tests.
 
 ## Measured, not claimed
 
@@ -343,110 +339,27 @@ What is **not** used, and why:
 
 ## Honest limits
 
-- **Testnet only, unaudited.** No third party has reviewed the code, there is no bug bounty, and it holds no real
-  money. Base Sepolia USDC and the mock tokens have no value.
-- **Some of the data is mock.** All 16 Unichain Sepolia pools and the `MockUSDC` asset are mocks whose rates the
-  owner sets; on Base the vault has one controllable "stress" mock beside the real Aave V3 adapter, which can hold
-  the real Aave USDC reserve. The earlier 2026-11-20 build also added a runtime "Boost" mock. Mock pools are
-  labelled as demo data in the UI; they are demo levers, not a yield product.
-- **One admin address.** A single deployer key is `onlyAdmin` on the vaults and `onlyOwner` on the RSC: it can
-  `addPool`, unpause, unfreeze pools and change parameters (confidence, cooldown, move size, min gain, min period,
-  max skips, backoff). It cannot withdraw user funds (there is no withdraw-for-admin function) and cannot post
-  verdicts. A real deployment needs a multisig plus a timelock.
-- **No external audit.** The 103 unit/fuzz tests and the 6-property invariant suite are evidence of intended
-  behaviour, not proof of safety.
-- **Funds never cross chains.** There is no bridge: Reactive coordinates (information in, instructions out), the
-  vaults stay local. A compromise of one chain cannot drain the other directly.
-- **A wrong verdict costs a refused move, not funds.** The AI can only post an answer to an open request, and the
-  vault re-validates everything: action, confidence, age, single use, target pool, whitelist, max 50% of TVL per
-  call, cooldown and the profit gate. A leaked AI key cannot move funds on its own.
-- **`Rebalanced` does not record the from-pool.** The event carries the destination pool, moved amount and deployed
-  amount only, so the origin pool of a move is inferred from the preceding request and rate event rather than read
-  from the receipt.
-- **`npm run verify` reports live state, and it has been red before.** On 2026-11-28 the RSC owed **0.0287732
-  lREACT** and Omni marked it `IN_DEBT_BLOCKED`; a 1.03 lREACT `depositTo` cleared the debt and funded 1.0 lREACT of
-  reserves (0.94 left after the contract wound its cron down), the one open plan was cancelled, and all six checks
-  now pass. Reserves are still an operator top-up, not an endowment: the contract will go red again if it runs dry.
-- **The cost-basis defect belonged to the retired build.** The 2026-11-20 deployment mis-accounted cost basis on
-  withdrawals; it is fixed in the source and in both live 2026-11-22 vaults (their verified source contains the
-  principal-only reduction), and the Phase B2 evidence used only `YIELD_THEN_PRINCIPAL` with no accrued yield, so
-  it is unaffected. Details in [`SECURITY.md`](SECURITY.md) and [`DEPLOYMENTS.md`](DEPLOYMENTS.md).
+- **Testnet only.** Base Sepolia, Unichain Sepolia and Reactive Lasna; Base Sepolia USDC and the mock tokens have no value.
+- **Some data is mock.** All 16 Unichain pools and `MockUSDC` are owner-set mocks; on Base one controllable "stress" mock sits beside the real Aave V3 adapter (the 2026-11-20 build also added a runtime "Boost" mock). Demo levers, not a yield product, and labelled as demo data in the UI ([SECURITY.md](SECURITY.md#mock-pools-and-testnet-tokens)).
+- **One admin address.** A single deployer key is `onlyAdmin` on the vaults and `onlyOwner` on the RSC: it can `addPool`, unpause, unfreeze pools and change parameters (confidence, cooldown, move size, min gain, min period, max skips, backoff), but cannot withdraw user funds (there is no withdraw-for-admin function) or post verdicts. A real deployment needs a multisig plus a timelock ([SECURITY.md](SECURITY.md#trust-assumptions-you-should-know-about)).
+- **No external audit.** No third party has reviewed the code and there is no bug bounty; the 103 unit/fuzz tests plus a 6-property invariant suite are evidence of intended behaviour, not proof of safety ([SECURITY.md](SECURITY.md#not-audited)).
+- **Funds never cross chains.** There is no bridge: Reactive coordinates (information in, instructions out) and each vault keeps its own chain's token, so a compromise of one chain cannot drain the other directly ([SECURITY.md](SECURITY.md#money-never-crosses-chains)).
 
 ## Known issues
 
-- **`Rebalanced` does not record the from-pool.** The event carries the destination pool, moved amount and deployed
-  amount only, so the source of a move is inferred from the preceding request and rate event, not read from the
-  receipt.
-- **Callback results are not posted back to Lasna.** A callback that reverts is invisible on the Reactive side; the
-  RSC only sees that no ack arrived and retries (max 3 attempts, then `ActionStuck`). That is why the first, failed
-  callback of verdict 44 has no destination tx hash, and why the 683 s loop is reported as recovery. It also means
-  a destination that reverts for a deterministic reason still costs retry attempts.
-- **`npm run verify` prints time-since figures that age.** “Last AI loop … 3 h ago”, “Last payout … 2 days ago” are
-  computed when you run it; they are a snapshot of that moment, not a live-updating dashboard.
-- **The UI's history snapshot is a fixed point.** `ui/src/data/events-snapshot.json` is built at build time with a
-  `generatedAt` time and a head block per chain; the app scans only the tail after it. Rows without a stored
-  timestamp get their time estimated from block distance, so old entries can be a few seconds off.
-- **History is bounded by public RPC limits.** When a scan cannot reach the deployment block it shows a partial
-  history note instead of pretending the list is complete.
-- **Mock pools and a mock asset.** 16 of the Unichain pools and `MockUSDC` are owner-controlled mocks; the Base
-  vault's real leg is the Aave V3 adapter, and testnet Aave rates rarely move on their own, which is why a
-  controllable stress pool sits beside it. These are demo levers, not a yield product.
-- **One admin key.** `onlyAdmin` on the vaults and `onlyOwner` on the RSC are the same EOA. It cannot withdraw user
-  funds or post verdicts, but it can change parameters. A real deployment needs a multisig and a timelock.
-- **Cost-basis history.** The 2026-11-20 build reduced cost basis in proportion to shares burned; it is fixed in the
-  source and in both live 2026-11-22 vaults, and the defect's run is documented rather than hidden.
-- **Invariant coverage is the vault only.** The handler covers deposits, withdrawals, transfers, accrual, breaker
-  exits and verdict-gated rebalances. Plans, the registry and the RSC scheduling loop are covered by unit and fuzz
-  tests, not by the invariant suite.
+Everything open, including the missing from-pool on `Rebalanced`, callback results not coming back to Lasna, the aging `verify` figures, the reserves top-up habit and the cost-basis history, is in [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md).
 
 ## Challenges I ran into
 
-**2026-11-20 — request spam.** *Symptom:* every repeated `RateUpdated` produced another `DecisionRequested`, so the
-AI was asked the same question while the rates sat still. *Cause:* `react()` requested on every gap or spike with no
-memory of what it had already asked. *Fix:* a per-`(chain, pool)` `RequestGate` plus a per-chain rolling-hour budget
-(commit `6d1853a`); a changed rate, an `IGNORE`, a `VerdictSkipped` or a vault `RebalanceSkipped` re-arms the gate.
-Tests: `test_repeatedIdenticalEventsProduceOneRequest`, `test_backoffExpiryProducesANewRequest`,
-`test_hourlyCapStopsRequestsPerChain`.
+Four that shaped the design; the full text of all seven, including the retry and frozen-target entries, is in [`docs/CHALLENGES.md`](docs/CHALLENGES.md).
 
-**2026-11-20 — a 746,897-gas cron tick.** *Symptom:* a tick with five due plans cost **746,897 gas**, about 83% of
-the 900,000-gas cap on a Reactive transaction, and the budget drained in minutes. *Cause:* cron ran every tick and a
-tick could execute every due plan. *Fix:* cron is subscribed only while work exists, with at most **3 plans + 2
-retries** per tick and a round-robin cursor (commit `cf7ec99`). An idle tick now measures 74–79k gas and
-`estimatedBurnPerHour()` returns 0 when nothing is pending.
+**2026-11-20 — request spam.** Every `RateUpdated` asked the AI again while rates sat still; a per-`(chain, pool)` `RequestGate` plus a 12-per-hour cap fixed it (`6d1853a`).
 
-**2026-11-22 — the cost-basis defect.** *Symptom:* `yieldAvailable` read 40 USDC, then still 37 USDC after 25 USDC of
-`YIELD_ONLY` payouts, while the pot shrank — the plan was spending principal without hitting the skip path.
-*Cause:* `_withdraw` reduced `costBasis` in proportion to shares burned, which also removed the same fraction of
-unrealised gain. *Fix:* commit `7fe5da3` measures yield first and reduces basis only by the principal part. Both
-live 2026-11-22 vaults contain the fix; `test_sixYieldOnlyPayoutsLeavePrincipalUntouched` locks it in.
+**2026-11-20 — a 746,897-gas cron tick.** A five-plan tick cost 83% of the 900k gas cap; cron now runs only while work exists, at most 3 plans + 2 retries per tick (`cf7ec99`).
 
-**2026-11-22 — a deterministic retry revert.** *Symptom:* the RSC sent a low-confidence `ACT` to the vault, the
-vault reverted `low confidence`, and the retry machinery spent attempts on a verdict that could never land.
-*Cause:* the confidence floor was only enforced by the vault. *Fix:* commit `11c77fc` makes the RSC check
-`minConfidenceBps` first and emit `VerdictBelowThreshold` instead of calling the vault; a low-confidence `PAUSE` is
-still delivered, because stopping is the safe direction.
+**2026-11-22 — the cost-basis defect.** `YIELD_ONLY` payouts shrank `costBasis` proportionally and could erode principal; `7fe5da3` reduces basis only by the principal part.
 
-**2026-11-23 — the retry that took 683 s.** *Symptom:* verdict 44's first callback reverted and there is no failed
-destination transaction to link; `LoopClosed` reports 683 s. *Cause:* verdict 40 had paused the Unichain vault, and
-Lasna does not post callback results back. *Fix:* an admin `unpause()`, then the RSC's retry landed on attempt 2 of 3
-and emitted `Rebalanced`. It is labelled recovery everywhere, not folded into the latency medians.
-
-*Why there is no result to read:* a Reactive callback is fire-and-forget. The RSC gets no return value and no
-failure event; it only sees whether the destination later emits the ack event it subscribed to. That is why the
-design uses acks plus bounded retries instead of inspecting callback results, and why a destination that reverts
-deterministically still costs attempts.
-
-**2026-11-23 — a frozen target.** *Symptom:* every retry for verdict 39 reverted `bad target`. *Cause:* the step-2
-breaker's `emergencyExit` had frozen pool U, and `rebalance` refuses a frozen target. *Fix:* unfreeze it (tx
-`0xff8d3293…`), obtain a fresh verdict (44) rather than reuse 39, and let the retry land.
-
-**2026-11-28 — reserves hit zero and the contract went debt-blocked.** *Symptom:* `npm run verify` reported two
-FAILs: 0 reserves, **0.0287732 lREACT** debt, Omni marking the RSC `IN_DEBT_BLOCKED`, which stops execution.
-*Cause:* a test standing order was left active, so `Cron100` stayed subscribed and kept paying for ticks until the
-reserve was empty. *Fix:* cancel the plan, `depositTo` 1.0287732 lREACT (tx
-`0x10e6f08b…0dca7`, receipt status 1), debt 0, 1.0 lREACT reserves; the contract then dropped cron itself and left
-0.94 lREACT with `estimatedBurnPerHour() = 0`. Reserves are an operator top-up, not an endowment — it will go red
-again if they run out.
+**2026-11-28 — reserves hit zero.** A left-on plan kept cron paying until the RSC was `IN_DEBT_BLOCKED` at 0.0287732 lREACT debt; cancelling it and a 1.0287732 `depositTo` cleared it (tx `0x10e6f08b…0dca7`).
 
 ## Roadmap and future developments
 
@@ -569,14 +482,8 @@ yield. Payouts keep working while deposits are paused.
 **Known limitation: what `yieldAvailable` does and does not mean.** It is `convertToAssets(balanceOf(owner))`
 minus `costBasis(owner)`, so it counts only yield already accrued in this vault, inherits ERC-4626 share-value
 rounding (a few wei), and is not a forecast. `YIELD_THEN_PRINCIPAL` spends principal once yield runs out, by
-design. The 2026-11-20 build got the accounting wrong: `_withdraw` shrank cost basis in proportion to shares
-burned, so `yieldAvailable` read ~constant while a `YIELD_ONLY` plan paid and that plan could erode principal
-instead of skipping. That is fixed in the current source (`7fe5da3`) and in both live 2026-11-22 vaults, whose
-verified source contains the principal-only reduction; the Phase B2 run used only `YIELD_THEN_PRINCIPAL` with no
-accrued yield, so its evidence is unaffected.
-
-Honest limits: Reactive moves *messages*, not tokens. Funds never cross chains here. Rebalancing happens between
-pools on one chain, and the omnichain layer is protection plus a yield signal.
+design. The 2026-11-20 accounting defect and its fix are covered in
+[`SECURITY.md`](SECURITY.md#known-limitation-cost-basis-and-reported-yield) and [`docs/CHALLENGES.md`](docs/CHALLENGES.md).
 
 ## Trust model
 Vault callbacks need (a) the Reactive callback proxy as `msg.sender` and (b) our Reactive contract as the injected
@@ -606,11 +513,7 @@ Reactive Lasna (5318007): `RoninReactive` = `0x69107baF143C38722744a09e3f27c3c07
 `rescoreEveryTicks=0`, `retryAfter=180`, `maxVerdictAge=900`, `MAX_ATTEMPTS=3`, `MAX_PLANS_PER_TICK=3`,
 `requestBackoff=600`).
 
-Live state at the end of the Phase B2 run (2026-11-23): RSC reserves **0.4292435 lREACT**, debt **0**; MCP
-`HEALTHY`, 39/39 subscriptions, 0 reverts/hour; `feedOn=false`, `cronOn=false`, `watchdog=false`, no active plans,
-no pending actions, `estimatedBurnPerHour()=0`; both vaults unpaused (Base 990 USDC, Unichain 997 USDC). The run
-consumed **3.8075081 lREACT**, above the quoted worst case, because reserves hit zero twice and pool U was left
-frozen by the breaker; both are documented in [`ai-service/PROOF.md`](ai-service/PROOF.md).
+Live state at the end of the Phase B2 run (2026-11-23): reserves **0.4292435 lREACT**, debt **0**, `feedOn`/`cronOn`/`watchdog` off, no plans or pending actions, both vaults unpaused; the flag-by-flag state, the vault balances and the 3.8075081 lREACT cost are in [`DEPLOYMENTS.md`](DEPLOYMENTS.md#final-minimum-cost-state-2026-11-23).
 
 ## Reproduce
 
