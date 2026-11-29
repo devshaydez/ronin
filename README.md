@@ -13,42 +13,37 @@ making, and the vault double-checks the AI before it moves anything.
 
 ## The AI in the loop
 
-Reactive does the watching and the arithmetic. The AI answers one question: given these numbers, is a move worth it?
+Reactive does the watching and the arithmetic. The AI answers one question: is a move worth it?
 
-**What the AI sees.** A `DecisionRequested` event with the candidate pool, rate, EMA, utilisation, gap, 0-10000 risk
-score and trigger, plus a snapshot of every whitelisted pool (name, rate, utilisation) read from the vault.
+- **What it sees.** A `DecisionRequested` event — candidate pool, rate, EMA, utilisation, gap, risk score (0-10000),
+  trigger — plus a snapshot of every whitelisted pool (name, rate, utilisation).
+- **What it returns.** `action` (`ACT` / `IGNORE` / `PAUSE`), `targetPool`, `confidence` 0-1 and `reasoning` (280
+  chars max). The service sanitises it first: an unknown action becomes `IGNORE`, confidence is clamped, an `ACT`
+  whose target is not the best safe pool is downgraded.
+- **What lands on-chain.** The registry stores the action, `confidenceBps`, target, `reasoningHash` and timestamp, and
+  emits the reason text in `VerdictReasoning`, so both score and reason are public.
+- **Which model.** NEAR AI, OpenAI-compatible `/chat/completions` at `temperature: 0`. The id comes from `AI_MODEL`
+  and is not recorded in this repository.
+- **What the vault checks.** Right action, confidence at or above its floor (70% default; 60% on the Unichain vault
+  and the RSC, 70% on Base), age under 15 min, never used before, matching whitelisted target, 50% move cap,
+  cooldown, profit gate (`minAnnualGain`).
 
-**What it returns.** One JSON object: `action` (`ACT` / `IGNORE` / `PAUSE`), `targetPool`, `confidence` 0-1 and
-`reasoning` (280 characters max). The service sanitises it before posting: an unknown action becomes `IGNORE`, the
-confidence is clamped, and an `ACT` whose target is not the best safe pool is downgraded. The registry stores the
-action, `confidenceBps`, target pool, `reasoningHash` and timestamp, and emits the reason text in `VerdictReasoning`.
-So both the score and the reason are public and survive on-chain.
+- **Noise does not move money.** A spike the AI distrusts ends as `IGNORE`, and the vault re-checks every number.
+- **Every decision is readable.** Confidence and reason are on-chain, so anyone can see why money moved.
+- **The failure mode is a no-op.** If the AI is slow or offline, nothing moves: the vault never guesses.
 
-**Which model.** NEAR AI, through its OpenAI-compatible `/chat/completions` endpoint at `temperature: 0`. The model
-id comes from `AI_MODEL`; it is not recorded in this repository.
+**One real verdict.** Verdict 39 on Unichain: `ACT`, confidence **6800**, target pool U. On-chain reason: "Target rate
+2400 bps is about 2x the typical 1000 bps peer rate and matches its EMA (2389), so it is sustained rather than a
+spike." ([verdict tx](https://unichain-sepolia.blockscout.com/tx/0x85d7fd0b8ac41f60970afc966e7b56452928b8e07f1adba50c3b120cda9a2979),
+[request tx](https://unichain-sepolia.blockscout.com/tx/0x05bf623ccd00537b45c13912ebda8e488d4f942f5e5c27da0a9b449696480472)).
+It cleared that vault's 60% floor, yet the vault still refused every callback for it with `bad target`, because the
+breaker had frozen pool U (no failed destination tx exists: Lasna does not post callback results back). An admin
+[unfroze the pool](https://unichain-sepolia.blockscout.com/tx/0xff8d329397b5973c80791ed0aabc4c469ab02efbb0d297a37fa9a7226e320fba),
+and after an unpause a fresh verdict 44 at 7000 landed instead.
 
-**What the vault does with it.** For a rebalance the vault re-reads the verdict from the registry and requires the
-right action, confidence at or above its floor (70% by default; 60% on the Unichain vault and the RSC, 70% on
-Base), an age under 15 minutes, a verdict never used before, a target pool that matches and is whitelisted, the
-50% move cap, the cooldown, and a profit gate that skips a move earning less than `minAnnualGain`.
-
-- **Noise and manipulation do not move money.** A spike the AI distrusts ends as `IGNORE`, and the vault re-checks
-  every number rather than trusting the answer.
-- **Every decision is readable.** The confidence and the reason are on-chain, so anyone can see why money moved.
-- **The failure mode is a no-op.** If the AI is slow or offline, nothing moves: the vault does not guess on its own.
-
-**One real verdict.** Verdict 39 on Unichain was `ACT`, confidence **6800**, target pool U, with this reason on-chain:
-"Target rate 2400 bps is about 2x the typical 1000 bps peer rate and matches its EMA (2389), so it is sustained
-rather than a spike." (the 280-character text continues with utilisation and riskScore)
-([verdict tx](https://unichain-sepolia.blockscout.com/tx/0x85d7fd0b8ac41f60970afc966e7b56452928b8e07f1adba50c3b120cda9a2979),
-[`DecisionRequested` tx](https://unichain-sepolia.blockscout.com/tx/0x05bf623ccd00537b45c13912ebda8e488d4f942f5e5c27da0a9b449696480472)).
-It was below the 70% default but above that vault's 60% floor, and the vault still refused every callback for it with
-`bad target`, because the breaker had frozen pool U; there is no failed destination tx to link, since Lasna does not
-post callback results back. An admin unfroze the pool
-([tx](https://unichain-sepolia.blockscout.com/tx/0xff8d329397b5973c80791ed0aabc4c469ab02efbb0d297a37fa9a7226e320fba))
-and, after an admin unpause, a fresh verdict 44 at 7000 landed instead. Of the 47 verdicts on the two registries,
-26 were `ACT`, 17 `IGNORE` and 4 `PAUSE`. `npm run verdicts` (read-only, no keys) reads them back from the contracts
-and prints the same counts; the service's own log is [docs/evidence/verdicts.jsonl](docs/evidence/verdicts.jsonl).
+Of the 47 verdicts on the two registries, 26 were `ACT`, 17 `IGNORE` and 4 `PAUSE`. `npm run verdicts` (read-only,
+no keys) reads them back from the contracts and prints the same counts; the service's own log is
+[docs/evidence/verdicts.jsonl](docs/evidence/verdicts.jsonl).
 
 ## The problem
 
