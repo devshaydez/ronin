@@ -54,70 +54,54 @@ Of the 47 verdicts on the two registries, 26 were `ACT`; in the other 21 (17 `IG
 approve a rebalance. Every verdict, confidence and reason is public: see [The AI in the loop](#the-ai-in-the-loop),
 and run `npm run verdicts` to read them back from the chain.
 
-## Why Reactive
+## The AI in the loop
 
-Reactive's 2026 outlook article, [*Reactive Network Utility: Looking forward to 2026*](https://blog.reactive.network/reactive-network-utility-looking-forward-to-2026),
-describes **Autonomous Yield Optimization** as yield strategies that stop being static: capital flows adapt as
-returns, risks and liquidity conditions evolve, without constant tuning or a keeper. Ronin is that build on the
-piece of it that is actually deployed: one Reactive contract on Lasna subscribes to rate and vault events on Base
-Sepolia and Unichain Sepolia, computes an EMA, deviation, spike and 0-10000 risk score on-chain in `react()`, asks
-an off-chain model only when the numbers warrant it, re-checks that answer in the vault, and then acts through
-callbacks — rebalance, pause, exit, or pay a standing order. The same contract pauses every other chain's vault when one chain trips its breaker, and
-heals the pause when the trigger clears. No keeper bot polls anything in that loop.
+Reactive does the watching and the arithmetic. The AI answers one question: is a move worth it?
 
-**Why Reactive and the model fit together.** A model is only useful if something decides when to ask it and something
-acts on its answer. Reactive does both inside the loop: the contract decides which rate events are worth a question
-(and rate-limits the questions), the verdict comes back as an on-chain event that the same contract subscribes to, and
-the next action, a rebalance or a pause, goes out as a callback. The only off-chain part is the service that answers
-the question.
+- **What it sees.** A `DecisionRequested` event — candidate pool, rate, EMA, utilisation, gap, risk score (0-10000),
+  trigger — plus a snapshot of every whitelisted pool (name, rate, utilisation).
+- **What it returns.** `action` (`ACT` / `IGNORE` / `PAUSE`), `targetPool`, `confidence` 0-1 and `reasoning` (280
+  chars max). The service sanitises it first: an unknown action becomes `IGNORE`, confidence is clamped, an `ACT`
+  whose target is not the best safe pool is downgraded.
+- **What lands on-chain.** The registry stores the action, `confidenceBps`, target, `reasoningHash` and timestamp, and
+  emits the reason text in `VerdictReasoning`, so both score and reason are public.
+- **How it is asked.** A language model is called with a fixed prompt at temperature 0 and must answer in a strict
+  JSON format. Anything that fails the service's checks becomes `IGNORE`; a reply with no JSON at all posts nothing,
+  so the request simply goes unanswered.
+- **What the vault checks.** Right action, confidence at or above its floor (70% default; 60% on the Unichain vault
+  and the RSC, 70% on Base), age under 15 min, never used before, matching whitelisted target, 50% move cap,
+  cooldown, profit gate (`minAnnualGain`).
 
-## Beyond a basic Reactive rebalancer
+- **Noise does not move money.** A spike the AI distrusts ends as `IGNORE`, and the vault re-checks every number.
+- **Every decision is readable.** Confidence and reason are on-chain, so anyone can see why money moved.
+- **The failure mode is a no-op.** If the AI is slow or offline, nothing moves: the vault never guesses.
 
-The simplest Reactive vault watches two rates, compares the gap to a threshold, and moves funds when it is wide
-enough. Ronin starts there and handles what that rule cannot.
+**One real verdict.** Verdict 39 on Unichain: `ACT`, confidence **6800**, target pool U. On-chain reason: "Target rate
+2400 bps is about 2x the typical 1000 bps peer rate and matches its EMA (2389), so it is sustained rather than a
+spike." ([verdict tx](https://unichain-sepolia.blockscout.com/tx/0x85d7fd0b8ac41f60970afc966e7b56452928b8e07f1adba50c3b120cda9a2979),
+[request tx](https://unichain-sepolia.blockscout.com/tx/0x05bf623ccd00537b45c13912ebda8e488d4f942f5e5c27da0a9b449696480472)).
+It cleared that vault's 60% floor, yet the vault still refused every callback for it with `bad target`, because the
+breaker had frozen pool U (no failed destination tx exists: Lasna does not post callback results back). An admin
+[unfroze the pool](https://unichain-sepolia.blockscout.com/tx/0xff8d329397b5973c80791ed0aabc4c469ab02efbb0d297a37fa9a7226e320fba),
+and after an unpause a fresh verdict 44 at 7000 landed instead.
 
-| What a threshold rule cannot handle | What goes wrong | What Ronin does |
-|---|---|---|
-| A rate spike that is noise or manipulated | The rule moves on a number nobody checked | The AI verdict is advisory; the vault re-validates confidence, age, single use, target pool, the 50% move cap, cooldown and the profit gate in `_consumeVerdict` / `rebalance` |
-| Stale or missing rate data | The rule keeps acting on an old rate | The opt-in stale-data watchdog pauses a chain after 15 min of silence and heals when data returns; a verdict older than 15 min is rejected |
-| A pool that becomes dangerous | Money stays in a failing pool | The omnichain breaker calls `emergencyExit` at utilisation ≥ 95%, freezes that pool, pauses every other chain's vault, and heals when utilisation drops; an admin must unfreeze the pool |
-| A callback that fails or is never confirmed | The action silently does nothing | Every ACT rebalance and payout is tracked until its ack; after `retryAfter` it retries, at most 3 attempts, then emits `ActionStuck`, stops retrying, and a stuck plan is deactivated |
-| A decision loop that spams requests or burns the reserve | The AI is asked repeatedly and the budget drains | Per-pair backoff (600 s) and a 12-per-hour cap per chain; cron is subscribed only while `needCron()` is true (a plan, an unacked action, the watchdog, or a non-zero rescore interval, which is 0 here); `estimatedBurnPerHour()` returns 0 when idle |
-| Rebalancing with no use for the money | Better APY that nobody spends | Standing orders pay from yield (`YIELD_ONLY` or `YIELD_THEN_PRINCIPAL`) and track each owner's `costBasis` |
-| Proof | Claims without receipts | 10 measured loops (22 s median), 10/10 payouts, MCP `HEALTHY` at 39/39 subscriptions, published source for every deployed contract, and `npm run verify`'s six live checks |
+Of the 47 verdicts on the two registries, 26 were `ACT`, 17 `IGNORE` and 4 `PAUSE`. `npm run verdicts` (read-only,
+no keys) reads them back from the contracts and prints the same counts; the service's own log is
+[docs/evidence/verdicts.jsonl](docs/evidence/verdicts.jsonl).
 
-Ronin does not claim to have invented rate-based rebalancing. The contribution is making that loop safe, cost-aware
-and useful: the yield pays the bills.
+## What needs the AI and what does not
 
-## Judge's 3-minute path
-
-1. **Open the live app** — <https://ronin-live.vercel.app>. It runs in live mode and reads the deployed contracts.
-2. **See real movement on [/app/pools](https://ronin-live.vercel.app/app/pools)** — the *Money moved* panel lists
-   AI-approved rebalances with receipt links (the verdict that allowed each move, the amount, the destination pool).
-3. **See the AI's decisions** — [/app/ai](https://ronin-live.vercel.app/app/ai) lists the verdicts with their
-   confidence and reason; `npm run verdicts` (read-only, no keys) reads the same 47 back from the registries.
-4. **Open the Reviewer proof tab** — [/app/reviewer](https://ronin-live.vercel.app/app/reviewer) → *Proof*: six
-   receipts from the measured run (rebalance, retry, loop close, breaker trip, payout, cross-chain heal), the
-   latency breakdown, and the 683 s retry labelled as recovery.
-5. **Run the read-only check** — `npm install --prefix ai-service` once, then `npm run verify` from the repo root.
-   No private keys, no writes; every check prints PASS or FAIL against the live deployment. All six checks pass
-   on 2026-11-28: no debt, 0.94 lREACT of reserves, subscriptions healthy, feed and cron both off with no active
-   plans. It reports live state, so it goes red again if reserves run out.
-6. **Read [`SECURITY.md`](SECURITY.md)** — actors, threat model with the test that proves each property, the single
-   admin key, and what is not audited.
-
-### Questions a judge will ask
-
-| Question | Short answer | Proof |
-|---|---|---|
-| Can a contract react without a bot? | Yes. One Reactive contract subscribes to rate and vault events and computes EMA, deviation, spike and risk score on-chain; nothing polls off-chain. | [Reactive infrastructure](#reactive-infrastructure-used) |
-| Does it keep state across chains? | One brain keeps per-chain state on Lasna; each vault keeps its own funds and trusts only its callback proxy plus the RSC. | [How it works](#how-it-works) |
-| What if the AI is wrong or offline? | Wrong: the vault re-checks and refuses (verdict 39). Offline: no rebalance happens; protection and payouts continue. | [What needs the AI](#what-needs-the-ai-and-what-does-not) |
-| Is the AI really part of the running system? | Yes. The Reactive contract asks the model, subscribes to the verdict and acts on it with a callback; of 47 logged verdicts, 21 were not an `ACT`. | [The AI in the loop](#the-ai-in-the-loop) |
-| Why isn't the model on-chain? | A language model cannot run inside a contract. Its verdict, confidence and reason are recorded on-chain, and the vault re-validates every verdict before money moves, so the model can propose but not move funds. | [What needs the AI](#what-needs-the-ai-and-what-does-not) |
-| What does it cost to run? | 3.8075081 lREACT for the measured Phase B2 run; idle is 0 gas/h with feed, cron and plans off. | [Operating costs](#operating-costs) |
-| What happens when a callback fails? | The RSC retries until the ack arrives, at most 3 attempts, then `ActionStuck`; a deterministic revert therefore costs attempts. | [Challenges](#challenges-i-ran-into) |
-| Who can move funds? | Only the depositor, through ERC-4626 `withdraw`; the AI can answer a request but cannot move funds, and the admin cannot withdraw user funds. | [Trust model](#trust-model) |
+- **The AI gates one thing: a yield rebalance between pools.** No verdict, no move.
+- **Protection never waits for it.** The omnichain breaker, the stale-data watchdog and the pause/heal callbacks are
+  Reactive-only; `test_breakerTripsOnHighUtilisationWithoutAI` and `test_watchdogIsOptInAndKeepsCronOn` prove those
+  paths need no verdict.
+- **Payouts and cron are Reactive-only too.** `test_planPaysWhilePaused` and the cron tests cover standing orders
+  with no AI step in the path.
+- **If the AI service is down, a rebalance simply does not happen.**
+- An AI-offline drill on a live chain ran on 2026-11-29: two requests went unanswered and nothing was
+  rebalanced, while the breaker still tripped, paused the other chain's vault and healed with the service off.
+  Receipts in
+  [`ai-service/PROOF.md#ai-offline-drill-2026-11-29`](ai-service/PROOF.md#ai-offline-drill-2026-11-29).
 
 ## How each flow works
 
@@ -205,54 +189,57 @@ an unfunded period. Cron is dropped when no plan, retry or watchdog work is left
 
 </details>
 
-## The AI in the loop
+## Why Reactive
 
-Reactive does the watching and the arithmetic. The AI answers one question: is a move worth it?
+Reactive's 2026 outlook article, [*Reactive Network Utility: Looking forward to 2026*](https://blog.reactive.network/reactive-network-utility-looking-forward-to-2026),
+describes **Autonomous Yield Optimization** as yield strategies that stop being static: capital flows adapt as
+returns, risks and liquidity conditions evolve, without constant tuning or a keeper. Ronin is that build on the
+piece of it that is actually deployed: one Reactive contract on Lasna subscribes to rate and vault events on Base
+Sepolia and Unichain Sepolia, computes an EMA, deviation, spike and 0-10000 risk score on-chain in `react()`, asks
+an off-chain model only when the numbers warrant it, re-checks that answer in the vault, and then acts through
+callbacks — rebalance, pause, exit, or pay a standing order. The same contract pauses every other chain's vault when one chain trips its breaker, and
+heals the pause when the trigger clears. No keeper bot polls anything in that loop.
 
-- **What it sees.** A `DecisionRequested` event — candidate pool, rate, EMA, utilisation, gap, risk score (0-10000),
-  trigger — plus a snapshot of every whitelisted pool (name, rate, utilisation).
-- **What it returns.** `action` (`ACT` / `IGNORE` / `PAUSE`), `targetPool`, `confidence` 0-1 and `reasoning` (280
-  chars max). The service sanitises it first: an unknown action becomes `IGNORE`, confidence is clamped, an `ACT`
-  whose target is not the best safe pool is downgraded.
-- **What lands on-chain.** The registry stores the action, `confidenceBps`, target, `reasoningHash` and timestamp, and
-  emits the reason text in `VerdictReasoning`, so both score and reason are public.
-- **How it is asked.** A language model is called with a fixed prompt at temperature 0 and must answer in a strict
-  JSON format. Anything that fails the service's checks becomes `IGNORE`; a reply with no JSON at all posts nothing,
-  so the request simply goes unanswered.
-- **What the vault checks.** Right action, confidence at or above its floor (70% default; 60% on the Unichain vault
-  and the RSC, 70% on Base), age under 15 min, never used before, matching whitelisted target, 50% move cap,
-  cooldown, profit gate (`minAnnualGain`).
+**Why Reactive and the model fit together.** A model is only useful if something decides when to ask it and something
+acts on its answer. Reactive does both inside the loop: the contract decides which rate events are worth a question
+(and rate-limits the questions), the verdict comes back as an on-chain event that the same contract subscribes to, and
+the next action, a rebalance or a pause, goes out as a callback. The only off-chain part is the service that answers
+the question.
 
-- **Noise does not move money.** A spike the AI distrusts ends as `IGNORE`, and the vault re-checks every number.
-- **Every decision is readable.** Confidence and reason are on-chain, so anyone can see why money moved.
-- **The failure mode is a no-op.** If the AI is slow or offline, nothing moves: the vault never guesses.
+## Beyond a basic Reactive rebalancer
 
-**One real verdict.** Verdict 39 on Unichain: `ACT`, confidence **6800**, target pool U. On-chain reason: "Target rate
-2400 bps is about 2x the typical 1000 bps peer rate and matches its EMA (2389), so it is sustained rather than a
-spike." ([verdict tx](https://unichain-sepolia.blockscout.com/tx/0x85d7fd0b8ac41f60970afc966e7b56452928b8e07f1adba50c3b120cda9a2979),
-[request tx](https://unichain-sepolia.blockscout.com/tx/0x05bf623ccd00537b45c13912ebda8e488d4f942f5e5c27da0a9b449696480472)).
-It cleared that vault's 60% floor, yet the vault still refused every callback for it with `bad target`, because the
-breaker had frozen pool U (no failed destination tx exists: Lasna does not post callback results back). An admin
-[unfroze the pool](https://unichain-sepolia.blockscout.com/tx/0xff8d329397b5973c80791ed0aabc4c469ab02efbb0d297a37fa9a7226e320fba),
-and after an unpause a fresh verdict 44 at 7000 landed instead.
+The simplest Reactive vault watches two rates, compares the gap to a threshold, and moves funds when it is wide
+enough. Ronin starts there and handles what that rule cannot.
 
-Of the 47 verdicts on the two registries, 26 were `ACT`, 17 `IGNORE` and 4 `PAUSE`. `npm run verdicts` (read-only,
-no keys) reads them back from the contracts and prints the same counts; the service's own log is
-[docs/evidence/verdicts.jsonl](docs/evidence/verdicts.jsonl).
+| What a threshold rule cannot handle | What goes wrong | What Ronin does |
+|---|---|---|
+| A rate spike that is noise or manipulated | The rule moves on a number nobody checked | The AI verdict is advisory; the vault re-validates confidence, age, single use, target pool, the 50% move cap, cooldown and the profit gate in `_consumeVerdict` / `rebalance` |
+| Stale or missing rate data | The rule keeps acting on an old rate | The opt-in stale-data watchdog pauses a chain after 15 min of silence and heals when data returns; a verdict older than 15 min is rejected |
+| A pool that becomes dangerous | Money stays in a failing pool | The omnichain breaker calls `emergencyExit` at utilisation ≥ 95%, freezes that pool, pauses every other chain's vault, and heals when utilisation drops; an admin must unfreeze the pool |
+| A callback that fails or is never confirmed | The action silently does nothing | Every ACT rebalance and payout is tracked until its ack; after `retryAfter` it retries, at most 3 attempts, then emits `ActionStuck`, stops retrying, and a stuck plan is deactivated |
+| A decision loop that spams requests or burns the reserve | The AI is asked repeatedly and the budget drains | Per-pair backoff (600 s) and a 12-per-hour cap per chain; cron is subscribed only while `needCron()` is true (a plan, an unacked action, the watchdog, or a non-zero rescore interval, which is 0 here); `estimatedBurnPerHour()` returns 0 when idle |
+| Rebalancing with no use for the money | Better APY that nobody spends | Standing orders pay from yield (`YIELD_ONLY` or `YIELD_THEN_PRINCIPAL`) and track each owner's `costBasis` |
+| Proof | Claims without receipts | 10 measured loops (22 s median), 10/10 payouts, MCP `HEALTHY` at 39/39 subscriptions, published source for every deployed contract, and `npm run verify`'s six live checks |
 
-## What needs the AI and what does not
+Ronin does not claim to have invented rate-based rebalancing. The contribution is making that loop safe, cost-aware
+and useful: the yield pays the bills.
 
-- **The AI gates one thing: a yield rebalance between pools.** No verdict, no move.
-- **Protection never waits for it.** The omnichain breaker, the stale-data watchdog and the pause/heal callbacks are
-  Reactive-only; `test_breakerTripsOnHighUtilisationWithoutAI` and `test_watchdogIsOptInAndKeepsCronOn` prove those
-  paths need no verdict.
-- **Payouts and cron are Reactive-only too.** `test_planPaysWhilePaused` and the cron tests cover standing orders
-  with no AI step in the path.
-- **If the AI service is down, a rebalance simply does not happen.**
-- An AI-offline drill on a live chain ran on 2026-11-29: two requests went unanswered and nothing was
-  rebalanced, while the breaker still tripped, paused the other chain's vault and healed with the service off.
-  Receipts in
-  [`ai-service/PROOF.md#ai-offline-drill-2026-11-29`](ai-service/PROOF.md#ai-offline-drill-2026-11-29).
+## Judge's 3-minute path
+
+1. **Open the live app** — <https://ronin-live.vercel.app>. It runs in live mode and reads the deployed contracts.
+2. **See real movement on [/app/pools](https://ronin-live.vercel.app/app/pools)** — the *Money moved* panel lists
+   AI-approved rebalances with receipt links (the verdict that allowed each move, the amount, the destination pool).
+3. **See the AI's decisions** — [/app/ai](https://ronin-live.vercel.app/app/ai) lists the verdicts with their
+   confidence and reason; `npm run verdicts` (read-only, no keys) reads the same 47 back from the registries.
+4. **Open the Reviewer proof tab** — [/app/reviewer](https://ronin-live.vercel.app/app/reviewer) → *Proof*: six
+   receipts from the measured run (rebalance, retry, loop close, breaker trip, payout, cross-chain heal), the
+   latency breakdown, and the 683 s retry labelled as recovery.
+5. **Run the read-only check** — `npm install --prefix ai-service` once, then `npm run verify` from the repo root.
+   No private keys, no writes; every check prints PASS or FAIL against the live deployment. All six checks pass
+   on 2026-11-28: no debt, 0.94 lREACT of reserves, subscriptions healthy, feed and cron both off with no active
+   plans. It reports live state, so it goes red again if reserves run out.
+6. **Read [`SECURITY.md`](SECURITY.md)** — actors, threat model with the test that proves each property, the single
+   admin key, and what is not audited.
 
 ## Testnet transactions
 
@@ -380,6 +367,19 @@ What is **not** used, and why:
 | Wildcard subscriptions | Every subscription names one contract and one topic0, so reactions stay cheap and predictable. Broad filters would wake the contract for noise |
 | RSC-to-RSC chaining | One Reactive contract is the whole brain; there is no second RSC to chain to |
 | Reactive mainnet | Testnet only (Lasna). Mainnet is roadmap |
+
+## Questions a judge will ask
+
+| Question | Short answer | Proof |
+|---|---|---|
+| Can a contract react without a bot? | Yes. One Reactive contract subscribes to rate and vault events and computes EMA, deviation, spike and risk score on-chain; nothing polls off-chain. | [Reactive infrastructure](#reactive-infrastructure-used) |
+| Does it keep state across chains? | One brain keeps per-chain state on Lasna; each vault keeps its own funds and trusts only its callback proxy plus the RSC. | [How it works](#how-it-works) |
+| What if the AI is wrong or offline? | Wrong: the vault re-checks and refuses (verdict 39). Offline: no rebalance happens; protection and payouts continue. | [What needs the AI](#what-needs-the-ai-and-what-does-not) |
+| Is the AI really part of the running system? | Yes. The Reactive contract asks the model, subscribes to the verdict and acts on it with a callback; of 47 logged verdicts, 21 were not an `ACT`. | [The AI in the loop](#the-ai-in-the-loop) |
+| Why isn't the model on-chain? | A language model cannot run inside a contract. Its verdict, confidence and reason are recorded on-chain, and the vault re-validates every verdict before money moves, so the model can propose but not move funds. | [What needs the AI](#what-needs-the-ai-and-what-does-not) |
+| What does it cost to run? | 3.8075081 lREACT for the measured Phase B2 run; idle is 0 gas/h with feed, cron and plans off. | [Operating costs](#operating-costs) |
+| What happens when a callback fails? | The RSC retries until the ack arrives, at most 3 attempts, then `ActionStuck`; a deterministic revert therefore costs attempts. | [Challenges](#challenges-i-ran-into) |
+| Who can move funds? | Only the depositor, through ERC-4626 `withdraw`; the AI can answer a request but cannot move funds, and the admin cannot withdraw user funds. | [Trust model](#trust-model) |
 
 ## Honest limits
 
