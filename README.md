@@ -11,7 +11,7 @@ making, and the vault double-checks the AI before it moves anything.
 
 · **Live app:** [ronin-live.vercel.app](https://ronin-live.vercel.app) 
 
-· **Demo video:** https://youtu.be/_ZbI2EG5xZ8?si=cOCDq9UojQ1TFBN7
+· **Demo video:** [youtu.be/_ZbI2EG5xZ8](https://youtu.be/_ZbI2EG5xZ8) (2 min)
 
 · **Proof:** [ai-service/PROOF.md](ai-service/PROOF.md) 
 
