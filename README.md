@@ -23,6 +23,8 @@ making, and the vault double-checks the AI before it moves anything.
 
 Testnet demo on a new domain. Some wallets show a phishing warning for new sites; it is a false positive pending review, and the source is in this repo. Use a burner testnet wallet.
 
+Built for the Reactive Omni Buildathon, **Reactive Meets AI** track.
+
 ## The problem
 
 > "I want my yield to pay my bills without watching rates, moving funds or reacting to risk."
@@ -36,6 +38,22 @@ danger clears. Your deposit stays in the vault contract on its own chain and onl
 verdict or a leaked AI key cannot take it: the AI can propose a move, but only the vault can make one. The admin can
 add pools, unpause, unfreeze and change parameters, but cannot withdraw user funds.
 
+## The AI is part of the running loop
+
+The model is a step in the running system, not a tool used to build it: it decides what the Reactive contract does next.
+
+1. The Reactive contract on Lasna scores every rate event (EMA, deviation, spike, risk score) and asks the model only
+   when the numbers warrant it, with a 600 s backoff per pool pair and a cap of 12 requests an hour per chain.
+2. The model answers `ACT`, `IGNORE` or `PAUSE` with a confidence and a written reason, and the answer is posted
+   on-chain.
+3. The Reactive contract subscribes to that verdict and acts on it: `ACT` becomes a rebalance callback, `PAUSE` asks
+   the vault to pause, `IGNORE` moves nothing.
+4. The vault re-checks the verdict before any money moves, so the model can propose a move but cannot make one.
+
+Of the 47 verdicts on the two registries, 26 were `ACT`; in the other 21 (17 `IGNORE`, 4 `PAUSE`) the model did not
+approve a rebalance. Every verdict, confidence and reason is public: see [The AI in the loop](#the-ai-in-the-loop),
+and run `npm run verdicts` to read them back from the chain.
+
 ## Why Reactive
 
 Reactive's 2026 outlook article, [*Reactive Network Utility: Looking forward to 2026*](https://blog.reactive.network/reactive-network-utility-looking-forward-to-2026),
@@ -46,6 +64,12 @@ Sepolia and Unichain Sepolia, computes an EMA, deviation, spike and 0-10000 risk
 an off-chain model only when the numbers warrant it, re-checks that answer in the vault, and then acts through
 callbacks — rebalance, pause, exit, or pay a standing order. The same contract pauses every other chain's vault when one chain trips its breaker, and
 heals the pause when the trigger clears. No keeper bot polls anything in that loop.
+
+**Why Reactive and the model fit together.** A model is only useful if something decides when to ask it and something
+acts on its answer. Reactive does both inside the loop: the contract decides which rate events are worth a question
+(and rate-limits the questions), the verdict comes back as an on-chain event that the same contract subscribes to, and
+the next action, a rebalance or a pause, goes out as a callback. The only off-chain part is the service that answers
+the question.
 
 ## Beyond a basic Reactive rebalancer
 
@@ -70,14 +94,16 @@ and useful: the yield pays the bills.
 1. **Open the live app** — <https://ronin-live.vercel.app>. It runs in live mode and reads the deployed contracts.
 2. **See real movement on [/app/pools](https://ronin-live.vercel.app/app/pools)** — the *Money moved* panel lists
    AI-approved rebalances with receipt links (the verdict that allowed each move, the amount, the destination pool).
-3. **Open the Reviewer proof tab** — [/app/reviewer](https://ronin-live.vercel.app/app/reviewer) → *Proof*: six
+3. **See the AI's decisions** — [/app/ai](https://ronin-live.vercel.app/app/ai) lists the verdicts with their
+   confidence and reason; `npm run verdicts` (read-only, no keys) reads the same 47 back from the registries.
+4. **Open the Reviewer proof tab** — [/app/reviewer](https://ronin-live.vercel.app/app/reviewer) → *Proof*: six
    receipts from the measured run (rebalance, retry, loop close, breaker trip, payout, cross-chain heal), the
    latency breakdown, and the 683 s retry labelled as recovery.
-4. **Run the read-only check** — `npm install --prefix ai-service` once, then `npm run verify` from the repo root.
+5. **Run the read-only check** — `npm install --prefix ai-service` once, then `npm run verify` from the repo root.
    No private keys, no writes; every check prints PASS or FAIL against the live deployment. All six checks pass
    on 2026-11-28: no debt, 0.94 lREACT of reserves, subscriptions healthy, feed and cron both off with no active
    plans. It reports live state, so it goes red again if reserves run out.
-5. **Read [`SECURITY.md`](SECURITY.md)** — actors, threat model with the test that proves each property, the single
+6. **Read [`SECURITY.md`](SECURITY.md)** — actors, threat model with the test that proves each property, the single
    admin key, and what is not audited.
 
 ### Questions a judge will ask
@@ -87,6 +113,8 @@ and useful: the yield pays the bills.
 | Can a contract react without a bot? | Yes. One Reactive contract subscribes to rate and vault events and computes EMA, deviation, spike and risk score on-chain; nothing polls off-chain. | [Reactive infrastructure](#reactive-infrastructure-used) |
 | Does it keep state across chains? | One brain keeps per-chain state on Lasna; each vault keeps its own funds and trusts only its callback proxy plus the RSC. | [How it works](#how-it-works) |
 | What if the AI is wrong or offline? | Wrong: the vault re-checks and refuses (verdict 39). Offline: no rebalance happens; protection and payouts continue. | [What needs the AI](#what-needs-the-ai-and-what-does-not) |
+| Is the AI really part of the running system? | Yes. The Reactive contract asks the model, subscribes to the verdict and acts on it with a callback; of 47 logged verdicts, 21 were not an `ACT`. | [The AI in the loop](#the-ai-in-the-loop) |
+| Why isn't the model on-chain? | A language model cannot run inside a contract. Its verdict, confidence and reason are recorded on-chain, and the vault re-validates every verdict before money moves, so the model can propose but not move funds. | [What needs the AI](#what-needs-the-ai-and-what-does-not) |
 | What does it cost to run? | 3.8075081 lREACT for the measured Phase B2 run; idle is 0 gas/h with feed, cron and plans off. | [Operating costs](#operating-costs) |
 | What happens when a callback fails? | The RSC retries until the ack arrives, at most 3 attempts, then `ActionStuck`; a deterministic revert therefore costs attempts. | [Challenges](#challenges-i-ran-into) |
 | Who can move funds? | Only the depositor, through ERC-4626 `withdraw`; the AI can answer a request but cannot move funds, and the admin cannot withdraw user funds. | [Trust model](#trust-model) |
